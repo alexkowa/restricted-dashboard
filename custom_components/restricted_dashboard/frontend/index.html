@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta name="color-scheme" content="light">
+    <title>Room controls</title>
+    <link rel="stylesheet" href="/restricted-dashboard/assets/style.css">
+    <script defer src="/restricted-dashboard/assets/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header class="page-header">
+        <h1 id="page-title" tabindex="-1">Room controls</h1>
+        <button id="logout" class="secondary" type="button" data-i18n="logout" hidden>Sign out</button>
+      </header>
+
+      <p id="loading" role="status" data-i18n="loading">Connecting…</p>
+
+      <section id="pairing" class="card pairing-card" aria-labelledby="pairing-title" hidden>
+        <h2 id="pairing-title" tabindex="-1" data-i18n="pairingTitle">Connect this device</h2>
+        <p data-i18n="pairingHint">Ask the dashboard administrator for a one-time pairing code.</p>
+        <form id="pair-form" method="post">
+          <label for="pair-code" data-i18n="pairingCode">Pairing code</label>
+          <input id="pair-code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+            maxlength="128" required aria-describedby="pair-error">
+          <p id="pair-error" class="notice" role="alert" hidden></p>
+          <button type="submit" class="primary" data-i18n="pairingSubmit">Connect</button>
+        </form>
+      </section>
+
+      <section id="connection-error" class="card pairing-card" aria-labelledby="connection-title" hidden>
+        <h2 id="connection-title" tabindex="-1" data-i18n="connectionTitle">Dashboard unavailable</h2>
+        <p id="connection-message" role="status"></p>
+        <button id="retry" class="secondary" type="button" data-i18n="retry">Try again</button>
+      </section>
+
+      <p id="action-error" class="notice" role="alert" hidden></p>
+      <div id="devices" hidden></div>
+      <noscript><p>This dashboard requires JavaScript. Dieses Dashboard benötigt JavaScript.</p></noscript>
+    </main>
+  </body>
+</html>

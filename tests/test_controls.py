@@ -1,0 +1,344 @@
+"""Verify dashboard configuration, projection, and approved service calls."""
+
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import pytest
+from homeassistant.components.media_player.const import MediaPlayerEntityFeature
+from homeassistant.config_entries import ConfigEntries, ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+
+from custom_components.restricted_dashboard.actions import (
+    ActionError,
+    async_execute_action,
+)
+from custom_components.restricted_dashboard.config import (
+    CONFIG_SCHEMA,
+    normalize_origin,
+    parse_config,
+    validation,
+)
+from custom_components.restricted_dashboard.permissions import state_snapshot
+
+_UID = "RINCON_00000000000101400"
+_PLAYER = "media_player.room"
+
+
+@pytest.fixture
+def yaml_settings():
+    return {
+        "allowed_networks": ["192.0.2.0/24", "2001:db8::/32"],
+        "allowed_origins": ["HTTPS://Example.Test:443", "http://[2001:0db8::1]:8123"],
+        "dashboards": {
+            "room": {
+                "title": "Room",
+                "lights": {
+                    "lamp": {
+                        "entity_id": "light.room",
+                        "actions": ["turn_on", "set_brightness"],
+                    }
+                },
+                "players": {
+                    "speaker": {
+                        "entity_id": _PLAYER,
+                        "actions": ["play", "volume_set", "play_favorite"],
+                        "max_volume": 0.30,
+                        "favorites": {"radio": {"media_content_id": "FV:2/31"}},
+                    }
+                },
+                "scripts": {"bedtime": "script.room"},
+            },
+            "other-room": {
+                "title": "Other room",
+                "lights": {
+                    "only_here": {"entity_id": "light.other", "actions": ["turn_on"]}
+                },
+            },
+        },
+    }
+
+
+@pytest.fixture
+def dashboard(yaml_settings):
+    return parse_config(yaml_settings).dashboards["room"]
+
+
+@pytest.fixture
+async def core(tmp_path):
+    hass = HomeAssistant(str(tmp_path))
+    hass.config_entries = ConfigEntries(hass, {})
+    await hass.config_entries.async_initialize()
+    dr.async_setup(hass)
+    await dr.async_load(hass, load_empty=True)
+    await er.async_load(hass, load_empty=True)
+    yield hass
+    await hass.async_block_till_done()
+
+
+def _set_player(hass, members, *, features=None):
+    if features is None:
+        features = (
+            MediaPlayerEntityFeature.PLAY
+            | MediaPlayerEntityFeature.PLAY_MEDIA
+            | MediaPlayerEntityFeature.VOLUME_SET
+        )
+    hass.states.async_set(
+        _PLAYER,
+        "playing",
+        {
+            "group_members": members,
+            "supported_features": features,
+            "volume_level": 0.50,
+            "media_title": "<script>title</script>",
+            "media_artist": "Test",
+            "media_content_id": "https://private.example.test/secret",
+            "entity_picture": "http://private.example.test/art.jpg",
+        },
+    )
+
+
+def test_config_accepts_both_families_and_applies_paired_default(yaml_settings):
+    validated = CONFIG_SCHEMA({"restricted_dashboard": yaml_settings, "http": {}})
+    settings = parse_config(validated["restricted_dashboard"])
+    assert tuple(network.version for network in settings.allowed_networks) == (4, 6)
+    assert settings.allowed_origins == {
+        "https://example.test",
+        "http://[2001:db8::1]:8123",
+    }
+    assert settings.dashboards["room"].access_mode == "paired"
+    assert settings.dashboards["other-room"].language == "en"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://user@example.test",
+        "https://*.example.test",
+        "https://example.test/",
+        "https://example.test?test",
+        "https://example.test:0",
+        "https://example.test:65536",
+        "https://127.1",
+        "https://0x7f000001",
+        "https://[fe80::1%25en0]",
+        "null",
+    ],
+)
+def test_invalid_origins(value):
+    with pytest.raises(ValueError):
+        normalize_origin(value)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("entity_id", "switch.room"),
+        ("entity_id", "media_player.room,media_player.other"),
+        ("actions", ["play", "join"]),
+        ("actions", ["play", "play"]),
+        ("max_volume", True),
+        ("max_volume", float("nan")),
+        ("max_volume", 0.309),
+        ("max_volume", 1.1),
+        ("favorites", {"radio": {"media_content_id": "https://example.test/feed"}}),
+        (
+            "favorites",
+            {"radio": {"media_content_id": "FV:2/31", "media_content_type": "music"}},
+        ),
+    ],
+)
+def test_invalid_player_configuration(yaml_settings, field, value):
+    yaml_settings["dashboards"]["room"]["players"]["speaker"][field] = value
+    with pytest.raises(validation.Invalid):
+        parse_config(yaml_settings)
+
+
+def test_alias_collisions_and_invalid_cidr(yaml_settings):
+    room = yaml_settings["dashboards"]["room"]
+    room["scripts"]["lamp"] = "script.other"
+    with pytest.raises(validation.Invalid):
+        parse_config(yaml_settings)
+    del room["scripts"]["lamp"]
+    yaml_settings["allowed_networks"] = ["192.0.2.1/24"]
+    with pytest.raises(validation.Invalid):
+        parse_config(yaml_settings)
+
+
+async def test_exact_service_payloads_and_state_projection(
+    core, dashboard, monkeypatch
+):
+    _set_player(core, [_PLAYER])
+    core.states.async_set(
+        "light.room", "on", {"brightness": 128, "supported_color_modes": ["rgb"]}
+    )
+    core.states.async_set("light.other", "on", {"unrelated_secret": "do not expose"})
+    core.states.async_set("script.room", "off")
+    registry = SimpleNamespace(
+        platform="sonos", disabled=False, unique_id=_UID, config_entry_id="config-entry"
+    )
+    monkeypatch.setattr(
+        er, "async_get", lambda _hass: SimpleNamespace(async_get=lambda _: registry)
+    )
+    topology = Mock(
+        return_value={
+            "CurrentZoneGroupID": f"{_UID}:0",
+            "CurrentZonePlayerUUIDsInGroup": _UID,
+        }
+    )
+    speaker = SimpleNamespace(
+        uid=_UID,
+        available=True,
+        coordinator=None,
+        soco=SimpleNamespace(
+            zoneGroupTopology=SimpleNamespace(GetZoneGroupAttributes=topology)
+        ),
+    )
+    entry = SimpleNamespace(
+        domain="sonos",
+        state=ConfigEntryState.LOADED,
+        runtime_data=SimpleNamespace(unique_id_speaker_mappings={_UID: speaker}),
+    )
+    monkeypatch.setattr(
+        core, "config_entries", SimpleNamespace(async_get_entry=lambda _: entry)
+    )
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        await async_execute_action(
+            core, dashboard, {"target": "lamp", "action": "set_brightness", "value": 55}
+        )
+        await async_execute_action(
+            core,
+            dashboard,
+            {"target": "speaker", "action": "volume_set", "value": 0.25},
+        )
+        await async_execute_action(
+            core,
+            dashboard,
+            {"target": "speaker", "action": "play_favorite", "value": "radio"},
+        )
+        await async_execute_action(
+            core, dashboard, {"target": "bedtime", "action": "run"}
+        )
+    topology.assert_called_once_with([], timeout=2, cache_timeout=0)
+    assert [call.args[1:] for call in call.await_args_list] == [
+        ("light", "turn_on", {"entity_id": "light.room", "brightness_pct": 55}),
+        ("media_player", "volume_set", {"entity_id": _PLAYER, "volume_level": 0.25}),
+        (
+            "media_player",
+            "play_media",
+            {
+                "entity_id": _PLAYER,
+                "media_content_type": "favorite_item_id",
+                "media_content_id": "FV:2/31",
+            },
+        ),
+        ("script", "turn_on", {"entity_id": "script.room"}),
+    ]
+    assert all(call.kwargs == {"blocking": True} for call in call.await_args_list)
+
+    snapshot = state_snapshot(core, dashboard)
+    assert snapshot["lights"]["lamp"]["brightness"] == 50
+    assert snapshot["players"]["speaker"]["title"] == "<script>title</script>"
+    assert snapshot["players"]["speaker"]["favorites"] == {"radio": {"title": "radio"}}
+    serialized = json.dumps(snapshot)
+    for private in (
+        _PLAYER,
+        "FV:2/31",
+        "private.example",
+        "unrelated_secret",
+        "light.other",
+    ):
+        assert private not in serialized
+
+    topology.reset_mock()
+
+    def revoked():
+        topology.assert_called_once()
+        return False
+
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        with pytest.raises(ActionError, match="pairing_required"):
+            await async_execute_action(
+                core,
+                dashboard,
+                {"target": "speaker", "action": "play"},
+                authorize=revoked,
+            )
+        call.assert_not_awaited()
+
+    topology.return_value["CurrentZonePlayerUUIDsInGroup"] = f"{_UID},UNDISCOVERED"
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        with pytest.raises(ActionError, match="player_grouped"):
+            await async_execute_action(
+                core, dashboard, {"target": "speaker", "action": "play"}
+            )
+        call.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("payload", "status"),
+    [
+        ({"target": "only_here", "action": "turn_on"}, 403),
+        ({"target": "lamp", "action": "turn_off"}, 403),
+        ({"target": "lamp", "action": "turn_on", "entity_id": "light.other"}, 400),
+        ({"target": "lamp", "action": "light.turn_on"}, 400),
+        ({"target": "bedtime", "action": "run", "value": {"variable": "test"}}, 400),
+        ({"target": "lamp", "action": "set_brightness", "value": -1}, 400),
+        ({"target": "lamp", "action": "set_brightness", "value": 101}, 400),
+        ({"target": "lamp", "action": "set_brightness", "value": float("inf")}, 400),
+        ({"target": "speaker", "action": "volume_set", "value": False}, 400),
+        ({"target": "speaker", "action": "volume_set", "value": float("nan")}, 400),
+        ({"target": "speaker", "action": "volume_set", "value": 0.31}, 400),
+        (
+            {"target": "speaker", "action": "play_favorite", "value": "other-favorite"},
+            403,
+        ),
+        ({"target": "lamp", "action": "turn_on"}, 503),
+    ],
+)
+async def test_denials_never_call_service(core, dashboard, payload, status):
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        with pytest.raises(ActionError) as error:
+            await async_execute_action(core, dashboard, payload)
+        assert error.value.status == status
+        call.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "members", [None, [], ["media_player.other"], [_PLAYER, "media_player.other"]]
+)
+async def test_grouped_and_uncertain_players_do_not_expose_coordinator_state(
+    core, dashboard, members
+):
+    er.async_get(core).async_get_or_create(
+        "media_player", "sonos", _UID, suggested_object_id="room"
+    )
+    _set_player(core, members)
+    state = state_snapshot(core, dashboard)["players"]["speaker"]
+    assert state["playback_state"] is state["title"] is state["artist"] is None
+    assert state["actions"] == ["volume_set"]
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        with pytest.raises(ActionError, match="player_grouped"):
+            await async_execute_action(
+                core, dashboard, {"target": "speaker", "action": "play"}
+            )
+        call.assert_not_awaited()
+
+
+async def test_entity_platform_and_supported_features_are_checked(core, dashboard):
+    er.async_get(core).async_get_or_create(
+        "media_player", "other", _UID, suggested_object_id="room"
+    )
+    _set_player(core, [_PLAYER])
+    assert not state_snapshot(core, dashboard)["players"]["speaker"]["available"]
+    core.states.async_set("light.room", "on", {"supported_color_modes": ["onoff"]})
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        with pytest.raises(ActionError, match="action_unsupported"):
+            await async_execute_action(
+                core,
+                dashboard,
+                {"target": "lamp", "action": "set_brightness", "value": 30},
+            )
+        call.assert_not_awaited()
