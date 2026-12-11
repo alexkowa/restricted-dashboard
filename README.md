@@ -1,8 +1,8 @@
 # Restricted Dashboard for Home Assistant
 
-Give a child or guest a room dashboard for selected lights, Sonos players, and scripts. The dashboard opens in a regular browser without a Home Assistant account. It runs inside Home Assistant Core with English and German controls, and it serves its assets locally.
+Give a child or guest a room dashboard for selected lights, Sonos and Music Assistant players, Spotify presets, Overkiz sun shades and scripts. The dashboard opens in a regular browser without a Home Assistant account. It runs inside Home Assistant Core with English and German controls, and it serves its assets locally.
 
-Restricted Dashboard targets Home Assistant Core **2026.12.1**, including Home Assistant OS and Green. Verification used that Core release, simulated devices, and a headless browser. [Core 2026.12.1](https://github.com/home-assistant/core/releases/tag/2026.12.1)
+Restricted Dashboard targets Home Assistant Core **2026.12.2**, including Home Assistant OS and Green. Verification used that Core release, simulated devices, and a headless browser. [Core 2026.12.2](https://github.com/home-assistant/core/releases/tag/2026.12.2)
 
 ## Install
 
@@ -18,6 +18,47 @@ Restricted Dashboard targets Home Assistant Core **2026.12.1**, including Home A
 Copy the entire `custom_components/restricted_dashboard` directory to `/config/custom_components/restricted_dashboard` on Home Assistant OS. The destination must contain `manifest.json` and the `frontend/` directory. Add the configuration below and restart Home Assistant. [Accessing the Home Assistant configuration directory](https://www.home-assistant.io/docs/configuration/#to-find-the-configuration-directory)
 
 ## Configure
+
+### Set up the graphical editor
+
+If you already use version 0.1.0, keep your YAML and restart Home Assistant after upgrading. Your dashboards will appear in the editor. For a new installation, add this block to `configuration.yaml` with your own trusted subnet and direct HTTPS origin. Include the administrator's network and the guest devices' networks.
+
+```yaml
+restricted_dashboard:
+  allowed_networks:
+    - 192.168.50.0/24
+  allowed_origins:
+    - https://homeassistant.example.internal:8123
+  dashboards: {}
+```
+
+1. Check the configuration and restart Home Assistant. Sign in as an administrator using the allowed HTTPS address, directly connected to Core. See [Network and HTTPS](#network-and-https).
+2. Open **Restricted Dashboard** in the sidebar, or visit `/restricted-dashboard-admin`. Select **New dashboard**. Set a title, URL slug, guest language and access mode. The editor uses your Home Assistant language, with English and German translations.
+3. Add each light, speaker, shade or script the room needs. Pick the entity from the list and choose the allowed actions. Set a separate maximum volume for each speaker with volume controls. The display alias becomes the guest label, with spaces replacing hyphens and underscores.
+4. Save, then select **Pair device**. On the guest device, open the room link shown in the editor and enter the code. Each new paired browser needs its own code. **Revoke access** signs out all paired browsers for that room.
+5. Repeat for other rooms. The URLs, devices, accounts, permissions, volume limits and sessions are independent.
+
+Saves apply immediately. Changing or deleting a dashboard invalidates its outstanding pairing code and sessions. The editor stores dashboard settings in Home Assistant's private `.storage/restricted_dashboard.dashboards` file. No Spotify passwords, Home Assistant tokens or guest codes are saved there. If Core reports corrupted storage, restore this file from backup before restarting. Include Home Assistant storage when backing up the configuration.
+
+Trusted networks and origins stay in YAML. A dashboard defined in YAML can be edited or deleted from the panel. Its saved changes apply while the corresponding YAML definition stays the same. Editing or removing that definition in YAML and restarting discards that dashboard's saved override. A dashboard created entirely in the editor stays in storage until you delete it or define the same ID in YAML.
+
+### Music Assistant and the default Spotify account
+
+The official Spotify API does not directly support Sonos playback. Use the speaker's **Music Assistant** entity for Spotify in this integration. Native Sonos controls and Sonos favorites remain available separately. [Home Assistant Spotify device support](https://www.home-assistant.io/integrations/spotify/#unsupported-devices)
+
+1. Set up [Music Assistant in Home Assistant](https://www.home-assistant.io/integrations/music_assistant/). Add the speaker and the Spotify accounts you want to use as music sources in Music Assistant.
+2. In [Music Assistant user management](https://www.music-assistant.io/settings/user-management/), create or select one user per desired Spotify account. Give that user access to the intended player. Set an explicit music source filter that includes exactly one available Spotify source. Known non-Spotify sources, such as a local library, can also be included. Unrestricted users and users with several Spotify sources are excluded.
+3. In the dashboard editor, choose **+ Music Assistant**, select the room's standalone player and enable **Use this player for the default Spotify account**. Pick the user and Spotify source shown together in **Default Spotify account**. The account list requires a connected player and permission for Home Assistant's Music Assistant connection to list users.
+4. Use **Add Spotify preset** for an approved Spotify playlist, album or track. Paste a Spotify URI or a standard `https://open.spotify.com/` share link. Alternatively, use **Add favorite** for a Music Assistant library item. Choose its type and enter its numeric library ID. Include at least one favorite or preset with the default account.
+5. Save the dashboard. Each guest sees buttons for the approved items. The guest browser never receives the account name, source ID, media URI or provider credentials.
+
+The selected Music Assistant username applies to Spotify presets and library favorites on one designated output per dashboard. Music Assistant resolves the Spotify source assigned to that user, so changing the user's source assignment also changes the dashboard's account. The integration checks the account and player before dispatching [`music_assistant.play_media`](https://www.home-assistant.io/actions/music_assistant.play_media/). If the account cannot be verified, playback requests using that account fail. Transport controls operate on the existing queue. They do not switch accounts. Only allow play, resume or skip if guests may control that queue.
+
+### Optional Overkiz sun shades
+
+Set up the [Overkiz integration](https://www.home-assistant.io/integrations/overkiz/) and select **Add shade** for each permitted cover. The editor lists Overkiz awnings, blinds, curtains, shades and shutters by their original device class. Select open, stop, close and optionally position. Position uses whole percentages from 0 (closed) to 100 (open). The guest page enables only actions that the entity supports. Other cover types, including garage doors and gates, are excluded.
+
+### Configure dashboards in YAML
 
 Add one `restricted_dashboard` block to `configuration.yaml`. Replace each example subnet, hostname, and entity ID. `allowed_networks` contains the source CIDRs of the actual dashboard clients. `allowed_origins` contains exact browser origins, with scheme and a non-default port if used. Leave off the trailing slash. Check entity IDs under **Settings → Tools → States**. [Home Assistant tools](https://www.home-assistant.io/docs/tools/dev-tools/)
 
@@ -59,6 +100,8 @@ restricted_dashboard:
 | --- | --- | --- |
 | Light | `turn_on`, `turn_off`, `set_brightness` | Brightness runs from 0 to 100 percent on compatible lights. Moving the slider can switch a light on or off. |
 | Sonos | `play`, `pause`, `stop`, `next_track`, `previous_track`, `volume_set`, `play_favorite` | `volume_set` requires `max_volume` from `0` to `1`, with at most two decimal places. |
+| Music Assistant | Sonos actions plus `play_spotify` | Select `provider: music_assistant`. Library favorites require a quoted numeric ID and type `track`, `album`, `artist`, `playlist` or `radio`. |
+| Overkiz shade | `open_cover`, `stop_cover`, `close_cover`, `set_cover_position` | Choose one or more actions the shade supports. |
 | Script | `run` | Map an alias to one `script.*` entity. Review the script and everything it calls before exposing it. |
 
 To expose a favorite, explicitly add the `play_favorite` action and list its alias and Sonos favorite ID on that player. Enable the Sonos Favorites sensor in Home Assistant if needed and check its `items` attribute for the ID. Test the chosen favorite on the intended speaker through Home Assistant first. The dashboard exposes only the configured aliases and labels. [Sonos Favorites in Home Assistant](https://www.home-assistant.io/integrations/sonos/#sonos-favorites-support-notes)
@@ -75,11 +118,44 @@ sonos:
       media_content_type: favorite_item_id
 ```
 
-After edits, use **Settings → Tools → YAML → Check configuration**, then do a full Home Assistant restart. Check **Settings → System → Logs** for a setup error. Invalid configuration disables the integration. A full restart applies changes to target permissions, allowed networks, origins, and access modes. [Validating and applying Home Assistant YAML](https://www.home-assistant.io/docs/configuration/#validating-the-configuration)
+The following example is a single dashboard under `dashboards`. Replace the user, entities, library ID and illustrative Spotify ID before use. For library-only playback without a Spotify account, omit both `spotify` and the `play_spotify` action. For an account with library favorites alone, omit `presets` and `play_spotify`.
+
+```yaml
+guest_room:
+  title: Guest room
+  players:
+    speaker:
+      provider: music_assistant
+      entity_id: media_player.guest_room_ma
+      actions: [play, pause, volume_set, play_favorite, play_spotify]
+      max_volume: 0.25
+      favorites:
+        library:
+          title: Library playlist
+          media_content_type: playlist
+          media_content_id: "123"
+  spotify:
+    player: speaker
+    username: guest_music
+    presets:
+      morning:
+        title: Morning playlist
+        uri: "spotify:playlist:0000000000000000000000"
+  covers:
+    east:
+      entity_id: cover.guest_room_east
+      actions: [open_cover, stop_cover, close_cover, set_cover_position]
+```
+
+After YAML edits, use **Settings → Tools → YAML → Check configuration**, then do a full Home Assistant restart. Check **Settings → System → Logs** for a setup error. Invalid configuration disables the integration. A full restart applies changes to target permissions, allowed networks, origins, and access modes. [Validating and applying Home Assistant YAML](https://www.home-assistant.io/docs/configuration/#validating-the-configuration)
 
 ## Pair and revoke access
 
-For `paired` dashboards, an administrator generates a one-time code from a terminal on an allowed network. Sign in to Home Assistant as an administrator and create an access token under **User profile → Security → Long-lived access tokens**. Use the token only in the administrator's terminal, and delete it from the profile when administration is done. [Home Assistant access tokens](https://www.home-assistant.io/docs/authentication/)
+For a `paired` dashboard use **Restricted Dashboard → Pair device**. The editor uses your existing administrator session. Only enter the one-time pairing code on the guest device. Use **Revoke access** on the room to invalidate its sessions and any unused code.
+
+### Optional terminal method
+
+Administrators can also generate a code from a terminal on an allowed network. Sign in to Home Assistant as an administrator and create an access token under **User profile → Security → Long-lived access tokens**. Use the token only in the administrator's terminal, and delete it from the profile when administration is done. [Home Assistant access tokens](https://www.home-assistant.io/docs/authentication/)
 
 In Bash or zsh, set `ha_origin` to your configured HTTPS origin. Define the function below, run `dashboard_admin pair zimmer1` with your dashboard ID, and paste the administrator token at the prompt.
 
@@ -133,8 +209,9 @@ For direct port forwarding, remove the public forwarding rule or put a path-filt
 - The integration runs with Home Assistant Core privileges. Configure only intended entities. A script may operate any device its actions target, including indirectly through other scripts or automations.
 - Requests for private data and actions must meet the configured source network and origin requirements. Browser mutations require a same-origin request and a CSRF token. Administrator requests instead authenticate with an explicit Home Assistant administrator bearer token. A paired browser stores its dashboard session in a `Secure`, `HttpOnly`, `SameSite=Strict` cookie. Anyone using that profile can use the dashboard until expiry or revocation.
 - Use client devices and browser profiles without a signed-in Home Assistant administrator session. The standalone dashboard shares the Home Assistant web server, and a client can navigate to other Home Assistant paths. Scripts and service workers served by that same origin share its browser trust.
-- Playback and favorites require Core and the device to confirm that the Sonos speaker is standalone. The dashboard hides the current title and artist when Core cannot confirm standalone playback. A group can still change between the check and device execution, and bonded stereo or home theater hardware can act as one logical speaker. Keep exposed speakers out of shared groups. [Core Sonos media player](https://github.com/home-assistant/core/blob/2026.12.1/homeassistant/components/sonos/media_player.py)
+- Native Sonos playback and favorites require Core and the device to confirm that the speaker is standalone. The dashboard hides the current title and artist when Core cannot confirm standalone playback. A group can still change between the check and device execution, and bonded stereo or home theater hardware can act as one logical speaker. Keep exposed speakers out of shared groups. [Core Sonos media player](https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/sonos/media_player.py)
 - Volume changes target the individual logical Sonos speaker. `max_volume` caps dashboard volume requests. Use the native Sonos volume limit to apply a device-wide cap. Other Sonos controllers and scripts can change the volume independently of this dashboard. [Sonos volume limit](https://support.sonos.com/en-us/article/setting-a-volume-limit-on-sonos-products)
+- Music Assistant requires a connected standalone player. A grouped speaker, external active queue, missing routing information or a redirected volume control can disable controls. Volume limits cap the requested logical volume. Other apps can change the device volume, queue or group while a request is in progress.
 - The dashboard polls only its approved controls and playback fields. A displayed Sonos track title and artist can reveal what is playing in a room.
 
 ## Troubleshooting
@@ -145,11 +222,14 @@ For direct port forwarding, remove the public forwarding rule or put a path-filt
 | Access denied | Check the device's actual IPv4 or IPv6 source CIDR and the exact scheme, hostname, and port it opened. Check your proxy, VPN, and remote-access route. |
 | Pairing fails | Use a direct connection to the configured HTTPS origin and a fresh code. Check the URL spelling, since a mistyped dashboard ID can also show the pairing screen. After several attempts, wait for the rate limit to clear. |
 | Sonos controls are disabled | Check that the alias points to an entity from the Sonos integration, the speaker is available and standalone, and the entity advertises the required features. |
+| Sidebar panel unavailable | Check that the component is loaded, sign in as an administrator on an allowed network using direct HTTPS and refresh the Home Assistant frontend. |
+| No Spotify accounts appear | Check the Music Assistant source filter, user and player permissions, connection and user-list access. Ungroup the player and use **Refresh accounts**. |
+| Shade missing or disabled | Confirm it is an Overkiz entity with an eligible original device class. Check the device's availability and supported actions. |
 | Light brightness is missing | Check that `set_brightness` is configured and the light reports a brightness-capable color mode. |
 
 ## Uninstall
 
-1. Remove the `restricted_dashboard` block from `configuration.yaml` and restart Home Assistant to close the dashboard routes.
+1. Delete any editor-created dashboards you no longer want to retain. Remove the `restricted_dashboard` block from `configuration.yaml` and restart Home Assistant to close the dashboard routes.
 2. Remove **Restricted Dashboard** from HACS, or delete the manually installed `/config/custom_components/restricted_dashboard` directory. Restart Home Assistant after removing the files.
 3. Remove any tablet shortcuts and dedicated network rules you created for the integration.
 
@@ -165,11 +245,12 @@ ruff check custom_components/restricted_dashboard tests
 python -m pytest
 ```
 
-The browser smoke test uses Playwright CLI and simulated dashboard responses. Run these commands from the repository root.
+The browser checks use Playwright CLI and simulated dashboard and admin responses. Run these commands from the repository root.
 
 ```sh
 playwright-cli -s=restricted-dashboard-test open about:blank --browser=chrome
 playwright-cli -s=restricted-dashboard-test run-code --filename tests/frontend-browser.cjs
+playwright-cli -s=restricted-dashboard-test run-code --filename tests/editor-browser.cjs
 playwright-cli -s=restricted-dashboard-test close
 ```
 

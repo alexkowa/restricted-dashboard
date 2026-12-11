@@ -8,7 +8,8 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import ATTR_ENTITY_ID, SERVICE_TURN_OFF, SERVICE_TURN_ON
 from homeassistant.core import HomeAssistant
 
-from .config import FAVORITE_CONTENT_TYPE, Dashboard, Player, Target, is_alias
+from .config import COVER_ACTIONS, Dashboard, Player, Target, is_alias
+from .music_assistant import async_confirm_music_assistant
 from .permissions import (
     PLAYBACK_ACTIONS,
     available_state,
@@ -22,6 +23,7 @@ _SERVICES = {
     "turn_on": ("light", SERVICE_TURN_ON),
     "turn_off": ("light", SERVICE_TURN_OFF),
     "set_brightness": ("light", SERVICE_TURN_ON),
+    **{action: ("cover", action) for action in COVER_ACTIONS},
     "play": ("media_player", "media_play"),
     "pause": ("media_player", "media_pause"),
     "stop": ("media_player", "media_stop"),
@@ -29,9 +31,18 @@ _SERVICES = {
     "previous_track": ("media_player", "media_previous_track"),
     "volume_set": ("media_player", "volume_set"),
     "play_favorite": ("media_player", "play_media"),
+    "play_spotify": ("music_assistant", "play_media"),
     "run": ("script", SERVICE_TURN_ON),
 }
-_VALUE_ACTIONS = frozenset({"set_brightness", "volume_set", "play_favorite"})
+_VALUE_ACTIONS = frozenset(
+    {
+        "set_brightness",
+        "set_cover_position",
+        "volume_set",
+        "play_favorite",
+        "play_spotify",
+    }
+)
 _ACTION_TIMEOUT = 8
 _TOPOLOGY_TIMEOUT = 2
 
@@ -60,6 +71,7 @@ def _action_request(
         raise ActionError(400, "invalid_action")
     target = (
         dashboard.lights.get(alias)
+        or dashboard.covers.get(alias)
         or dashboard.players.get(alias)
         or dashboard.scripts.get(alias)
     )
@@ -72,6 +84,10 @@ def _action_request(
         if not bounded_number(value, 100):
             raise ActionError(400, "invalid_action")
         data["brightness_pct"] = value
+    elif action == "set_cover_position":
+        if type(value) is not int or not 0 <= value <= 100:
+            raise ActionError(400, "invalid_action")
+        data["position"] = value
     elif isinstance(target, Player) and action == "volume_set":
         if not bounded_number(value, target.max_volume):
             raise ActionError(400, "invalid_action")
@@ -81,10 +97,29 @@ def _action_request(
             raise ActionError(400, "invalid_action")
         if (favorite := target.favorites.get(value)) is None:
             raise ActionError(403, "action_forbidden")
-        data.update(
-            media_content_id=favorite.media_content_id,
-            media_content_type=FAVORITE_CONTENT_TYPE,
-        )
+        if target.provider == "music_assistant":
+            data["media_id"] = (
+                f"library://{favorite.media_content_type}/{favorite.media_content_id}"
+            )
+            if dashboard.spotify and dashboard.spotify.player == alias:
+                data["username"] = dashboard.spotify.username
+        else:
+            data.update(
+                media_content_id=favorite.media_content_id,
+                media_content_type=favorite.media_content_type,
+            )
+    elif isinstance(target, Player) and action == "play_spotify":
+        if not is_alias(value):
+            raise ActionError(400, "invalid_action")
+        spotify = dashboard.spotify
+        if (
+            target.provider != "music_assistant"
+            or spotify is None
+            or spotify.player != alias
+            or (preset := spotify.presets.get(value)) is None
+        ):
+            raise ActionError(403, "action_forbidden")
+        data.update(media_id=preset.uri, username=spotify.username)
     return target, action, data
 
 
@@ -151,10 +186,11 @@ async def _async_confirm_solo(hass: HomeAssistant, player: Player) -> bool:
 def _check_action_state(hass: HomeAssistant, target: Target, action: str) -> None:
     if (state := available_state(hass, target)) is None:
         raise ActionError(503, "target_unavailable")
-    if not supports_action(target, state, action):
+    if not supports_action(hass, target, state, action):
         raise ActionError(403, "action_unsupported")
     if (
         isinstance(target, Player)
+        and target.provider == "sonos"
         and action in PLAYBACK_ACTIONS
         and not reported_solo(state)
     ):
@@ -171,14 +207,26 @@ async def async_execute_action(
     """Validate a scoped action and invoke exactly one allowlisted service."""
     target, action, data = _action_request(dashboard, payload)
     _check_action_state(hass, target, action)
-    if isinstance(target, Player) and action in PLAYBACK_ACTIONS:
+    domain, service = _SERVICES[action]
+    if isinstance(target, Player) and target.provider == "music_assistant":
+        if action == "play_favorite":
+            domain = "music_assistant"
+        if not await async_confirm_music_assistant(
+            hass,
+            target,
+            data.get("media_id"),
+            data.get("username"),
+            volume=action == "volume_set",
+        ):
+            raise ActionError(503, "action_failed")
+        _check_action_state(hass, target, action)
+    elif isinstance(target, Player) and action in PLAYBACK_ACTIONS:
         if not await _async_confirm_solo(hass, target):
             raise ActionError(403, "player_grouped")
         _check_action_state(hass, target, action)
     if authorize is not None and not authorize():
         raise ActionError(401, "pairing_required")
 
-    domain, service = _SERVICES[action]
     try:
         async with asyncio.timeout(_ACTION_TIMEOUT):
             await hass.services.async_call(domain, service, data, blocking=True)

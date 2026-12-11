@@ -6,6 +6,7 @@ import ssl
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from homeassistant.auth import auth_manager_from_config
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+from homeassistant.components.frontend import DATA_PANELS
 from homeassistant.components.http.server import HomeAssistantHTTP
 from homeassistant.config_entries import ConfigEntries
 from homeassistant.const import (
@@ -25,8 +27,11 @@ from homeassistant.const import (
     EVENT_HOMEASSISTANT_STOP,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.http import HomeAssistantView
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from custom_components import restricted_dashboard
@@ -41,12 +46,14 @@ from custom_components.restricted_dashboard.const import (
     SESSION_COOKIE,
     SESSION_LIFETIME,
 )
+from custom_components.restricted_dashboard.editor import DashboardEditor
 
 _HTTP_ORIGIN = "http://dashboard.example:8123"
 _TLS_ORIGIN = "https://dashboard.example:8123"
 _ALTERNATE_ORIGIN = "https://alternate.example:8123"
 _OTHER_ORIGIN = "https://other.example:8123"
 _LAMP = {"target": "lamp", "action": "set_brightness", "value": 55}
+_EDITOR_PATH = f"{API_PATH}/admin/config"
 
 
 @dataclass
@@ -107,6 +114,26 @@ class DashboardServer:
         response = await self.get(dashboard)
         assert response.status == 200, await response.text()
         return (await response.json())["csrf_token"]
+
+    async def editor_snapshot(self) -> dict:
+        response = await self.client.get(
+            _EDITOR_PATH, headers={"Authorization": f"Bearer {self.admin_token}"}
+        )
+        assert response.status == 200, await response.text()
+        assert response.headers["Cache-Control"] == "no-store"
+        return await response.json()
+
+    async def edit(self, snapshot, operation, dashboard_id, dashboard=None):
+        body = {
+            "revision": snapshot["revision"],
+            "operation": operation,
+            "dashboard_id": dashboard_id,
+        }
+        if dashboard is not None:
+            body["dashboard"] = dashboard
+        return await self.post(
+            "admin", "config", body, Authorization=f"Bearer {self.admin_token}"
+        )
 
 
 def _server_config():
@@ -172,6 +199,7 @@ async def dashboard_server(
     await hass.config_entries.async_initialize()
     dr.async_setup(hass)
     await dr.async_load(hass, load_empty=True)
+    await er.async_load(hass, load_empty=True)
     hass.auth = await auth_manager_from_config(hass, [], [])
 
     async def token(name, group):
@@ -236,10 +264,12 @@ async def dashboard_server(
     raw = _server_config()
     if mode == "outside":
         raw["allowed_networks"] = ["192.0.2.0/24", "2001:db8::/32"]
+    elif mode == "empty":
+        raw["dashboards"] = {}
     assert await restricted_dashboard.async_setup(
         hass, restricted_dashboard.CONFIG_SCHEMA({DOMAIN: raw})
     )
-    use_tls = mode == "tls"
+    use_tls = mode not in ("http", "ipv6")
     server = TestServer(
         hass.http.app,
         host="::1" if mode == "ipv6" else "127.0.0.1",
@@ -559,8 +589,403 @@ async def test_concurrent_pairing_and_session_budget(dashboard_server):
     assert (await server.get("room")).status == 200
 
 
+async def test_editor_requires_direct_admin_access_and_registers_panel(
+    dashboard_server,
+):
+    server = dashboard_server
+    panel = server.hass.data[DATA_PANELS]["restricted-dashboard-admin"]
+    assert panel.require_admin is True
+    assert panel.component_name == "custom"
+    custom = panel.config["_panel_custom"]
+    assert custom["name"] == "restricted-dashboard-editor"
+    assert custom["module_url"] == "/restricted-dashboard/assets/editor.js"
+
+    paired = await server.pair()
+    cookie = paired.cookies[SESSION_COOKIE].value
+    admin = {"Authorization": f"Bearer {server.admin_token}"}
+    for method in ("GET", "POST"):
+        for headers, status in (
+            ({}, 401),
+            ({"Cookie": f"{SESSION_COOKIE}={cookie}"}, 401),
+            ({"Authorization": f"Bearer {server.user_token}"}, 403),
+            ({**admin, "Origin": _OTHER_ORIGIN}, 403),
+            ({**admin, "Sec-Fetch-Site": "cross-site"}, 403),
+            ({**admin, "X-Real-IP": "127.0.0.1"}, 403),
+        ):
+            denied = await server.client.request(
+                method,
+                _EDITOR_PATH,
+                headers={"Origin": server.origin, **headers},
+                json={} if method == "POST" else None,
+            )
+            assert denied.status == status
+            assert "Access-Control-Allow-Origin" not in denied.headers
+            assert "light.room" not in await denied.text()
+    missing_origin = await server.client.post(_EDITOR_PATH, json={}, headers=admin)
+    assert missing_origin.status == 403
+    config = await server.editor_snapshot()
+    assert config.keys() == {"revision", "dashboards", "choices"}
+    assert set(config["dashboards"]) == {"room", "other", "guest"}
+    assert "light.room" in str(config["choices"]["lights"])
+    assert all(
+        value not in str(config) for value in (cookie, server.admin_token, "sensitive")
+    )
+
+
+@pytest.mark.parametrize(
+    ("dashboard_server", "reason"),
+    [("http", "https_required"), ("outside", "network_forbidden")],
+    indirect=["dashboard_server"],
+)
+async def test_editor_network_and_tls_boundary(dashboard_server, reason):
+    server = dashboard_server
+    headers = {"Authorization": f"Bearer {server.admin_token}", "Origin": server.origin}
+    for method in ("GET", "POST"):
+        response = await server.client.request(
+            method, _EDITOR_PATH, headers=headers, json={} if method == "POST" else None
+        )
+        assert response.status == 403 and await response.json() == {"error": reason}
+
+
+async def test_editor_registry_choices_and_account_discovery(
+    dashboard_server, monkeypatch
+):
+    server = dashboard_server
+    registry = er.async_get(server.hass)
+    for domain, platform, name, device_class in (
+        ("cover", "overkiz", "south", "shutter"),
+        ("cover", "overkiz", "entry", "garage"),
+        ("cover", "unrelated", "west", "shutter"),
+        ("media_player", "sonos", "speaker", None),
+        ("media_player", "music_assistant", "desk", None),
+        ("media_player", "unrelated", "stereo", None),
+    ):
+        entry = registry.async_get_or_create(
+            domain,
+            platform,
+            name,
+            suggested_object_id=name,
+            original_device_class=device_class,
+        )
+        server.hass.states.async_set(entry.entity_id, "idle")
+    server.hass.states.async_set("script.bedtime", "off")
+    choices = (await server.editor_snapshot())["choices"]
+    for category, entity in (
+        ("covers", "cover.south"),
+        ("sonos", "media_player.speaker"),
+        ("music_assistant", "media_player.desk"),
+        ("scripts", "script.bedtime"),
+    ):
+        assert [item["id"] for item in choices[category]] == [entity]
+
+    calls = []
+
+    async def accounts(hass, entity_id):
+        calls.append(entity_id)
+        return {"test-user": "Test account"}
+
+    monkeypatch.setattr(views, "async_spotify_accounts", accounts)
+    payload = {"operation": "accounts", "entity_id": "media_player.desk"}
+    auth = {"Authorization": f"Bearer {server.admin_token}"}
+    for invalid in ({**payload, "entity_id": "light.room"}, {**payload, "extra": 1}):
+        assert (await server.post("admin", "config", invalid, **auth)).status == 400
+    assert not calls
+    response = await server.post("admin", "config", payload, **auth)
+    assert response.status == 200 and await response.json() == {
+        "accounts": {"test-user": "Test account"}
+    }
+    assert calls == ["media_player.desk"]
+    guest = await (await server.get("guest")).json()
+    assert "choices" not in guest and "test-user" not in str(guest)
+    assert "media_player.desk" not in str(guest)
+
+
+async def test_editor_rejects_bad_schema_without_changing_live_permissions(
+    dashboard_server,
+):
+    server = dashboard_server
+    snapshot = await server.editor_snapshot()
+    room = snapshot["dashboards"]["room"]
+    assert (await server.pair()).status == 200
+    for invalid in (
+        {},
+        {**room, "allowed_networks": ["0.0.0.0/0"]},
+        {
+            **room,
+            "lights": {"lamp": {"entity_id": "switch.other", "actions": ["turn_on"]}},
+        },
+        {**room, "scripts": {"lamp": "script.duplicate"}},
+        {**room, "access_mode": "open"},
+    ):
+        result = await server.edit(snapshot, "update", "room", invalid)
+        assert result.status == 400 and await result.json() == {
+            "error": "invalid_configuration"
+        }
+    assert (await server.edit(snapshot, "delete", "room", room)).status == 400
+    assert (await server.edit(snapshot, "create", "INVALID", room)).status == 400
+    assert (await server.edit(snapshot, "create", "room", room)).status == 409
+    assert (await server.edit(snapshot, "update", "missing", room)).status == 409
+    assert await server.editor_snapshot() == snapshot
+    assert (await server.get("room")).status == 200
+
+
+async def test_editor_revokes_only_changed_dashboard_on_update_and_delete(
+    dashboard_server,
+):
+    server = dashboard_server
+    assert (await server.pair("room")).status == 200
+    assert (await server.pair("other")).status == 200
+    pending = await server.issue("room")
+    other_pending = await server.issue("other")
+    old_csrf = await server.csrf("room")
+    snapshot = await server.editor_snapshot()
+    room = snapshot["dashboards"]["room"]
+    unchanged = await server.edit(snapshot, "update", "room", room)
+    assert await unchanged.json() == snapshot
+    assert (await server.get("room")).status == 200
+
+    revised = {**room, "title": "Changed room", "scripts": {"bed": "script.bedtime"}}
+    response = await server.edit(snapshot, "update", "room", revised)
+    assert response.status == 200, await response.text()
+    changed = await response.json()
+    assert changed["revision"] != snapshot["revision"]
+    assert changed["dashboards"]["room"] == revised
+    assert (await server.get("room")).status == 401
+    assert (await server.post("room", "action", _LAMP, csrf=old_csrf)).status == 401
+    assert (await server.pair("room", pending)).status == 401
+    assert (await server.get("other")).status == 200
+    server.client.session.cookie_jar.clear()
+    assert (await server.pair("other", other_pending)).status == 200
+
+    assert (await server.pair("room")).status == 200
+    guest = await (await server.get("room")).json()
+    assert guest["title"] == "Changed room" and set(guest["scripts"]) == {"bed"}
+    assert all(key not in guest for key in ("choices", "dashboards", "revision"))
+    assert "script.bedtime" not in str(guest) and "light.other" not in str(guest)
+    pending = await server.issue("room")
+    deleted = await server.edit(changed, "delete", "room")
+    assert deleted.status == 200
+    after_delete = await deleted.json()
+    assert "room" not in after_delete["dashboards"]
+    assert (await server.get("room")).status == 401
+    recreated = await server.edit(after_delete, "create", "room", room)
+    assert recreated.status == 200
+    # Reusing the alias must never resurrect the original session or pending code.
+    assert (await server.get("room")).status == 401
+    assert (await server.pair("room", pending)).status == 401
+    assert (await server.get("other")).status == 200
+    assert not server.service_calls
+
+
+async def test_editor_concurrent_updates_reject_stale_revision(dashboard_server):
+    server = dashboard_server
+    before = await server.editor_snapshot()
+    room = before["dashboards"]["room"]
+    updates = await asyncio.gather(
+        server.edit(before, "update", "room", {**room, "title": "First"}),
+        server.edit(before, "update", "room", {**room, "title": "Second"}),
+    )
+    saved, stale = sorted(updates, key=lambda response: response.status)
+    assert saved.status == 200
+    assert stale.status == 409 and await stale.json() == {"error": "stale_revision"}
+    winner = await saved.json()
+    assert await server.editor_snapshot() == winner
+    assert winner["revision"] != before["revision"]
+    assert winner["dashboards"]["room"]["title"] in ("First", "Second")
+    assert (await server.edit(before, "delete", "room")).status == 409
+
+
+async def test_editor_failed_write_keeps_live_state_and_credentials(
+    dashboard_server, monkeypatch
+):
+    server = dashboard_server
+    before = await server.editor_snapshot()
+    assert (await server.pair()).status == 200
+    save = Store.async_save
+
+    async def lost_write(store, data):
+        if store.key != f"{DOMAIN}.dashboards":
+            await save(store, data)
+
+    # Core can log a disk error and return from async_save without raising.
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "async_save", lost_write)
+        refused = await server.edit(before, "delete", "room")
+    assert refused.status == 503 and await refused.json() == {"error": "storage_error"}
+    assert await server.editor_snapshot() == before
+    assert (await server.get("room")).status == 200
+    assert (await server.edit(before, "delete", "room")).status == 200
+    assert (await server.get("room")).status == 401
+
+
+async def test_editor_blocks_in_flight_local_action_after_permissions_change(
+    dashboard_server, monkeypatch
+):
+    server = dashboard_server
+    before = await server.editor_snapshot()
+    csrf = await server.csrf("guest")
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    execute = views.async_execute_action
+
+    async def pause_before_dispatch(*args, **kwargs):
+        entered.set()
+        await resume.wait()
+        await execute(*args, **kwargs)
+
+    monkeypatch.setattr(views, "async_execute_action", pause_before_dispatch)
+    action = asyncio.create_task(server.post("guest", "action", _LAMP, csrf=csrf))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        revised = before["dashboards"]["guest"]
+        revised["lights"]["lamp"]["actions"] = ["turn_on"]
+        result = await server.edit(before, "update", "guest", revised)
+        assert result.status == 200
+    finally:
+        resume.set()
+    assert (await action).status == 401
+    assert (await server.post("guest", "action", _LAMP, csrf=csrf)).status == 403
+    assert not server.service_calls
+
+
+@pytest.mark.parametrize("dashboard_server", ["empty"], indirect=True)
+async def test_editor_creates_guest_dashboard_from_empty_yaml(dashboard_server):
+    server = dashboard_server
+    snapshot = await server.editor_snapshot()
+    assert snapshot["dashboards"] == {}
+    assert (await server.get("guest")).status == 401
+    guest = _server_config()["dashboards"]["guest"]
+    created = await server.edit(snapshot, "create", "guest", guest)
+    assert created.status == 200, await created.text()
+    csrf = await server.csrf("guest")
+    assert (await server.post("guest", "action", _LAMP, csrf=csrf)).status == 200
+    assert server.service_calls == [{"entity_id": "light.guest", "brightness_pct": 55}]
+    removed = await server.edit(await created.json(), "delete", "guest")
+    assert (await removed.json())["dashboards"] == {}
+    assert (await server.get("guest")).status == 401
+
+
+async def test_editor_reloads_storage_and_discards_changed_or_removed_yaml_seeds(
+    dashboard_server,
+):
+    server = dashboard_server
+    snapshot = await server.editor_snapshot()
+    for key in ("room", "other"):
+        dashboard = {**snapshot["dashboards"][key], "title": f"Saved {key}"}
+        response = await server.edit(snapshot, "update", key, dashboard)
+        assert response.status == 200
+        snapshot = await response.json()
+    removed = await server.edit(snapshot, "delete", "guest")
+    extra = {
+        "title": "New dashboard",
+        "covers": {"shade": {"entity_id": "cover.south", "actions": ["open_cover"]}},
+        "players": {
+            "desk": {
+                "provider": "music_assistant",
+                "entity_id": "media_player.desk",
+                "actions": ["play_spotify"],
+            }
+        },
+        "spotify": {
+            "username": "private-ma-account",
+            "player": "desk",
+            "presets": {
+                "morning": {"title": "Morning", "uri": "spotify:playlist:" + "A" * 22}
+            },
+        },
+    }
+    added = await server.edit(await removed.json(), "create", "extra", extra)
+    assert added.status == 200, await added.text()
+    expected = await added.json()
+    assert (await server.pair("extra")).status == 200
+    public = await (await server.get("extra")).json()
+    assert public["players"]["desk"]["spotify_presets"] == {
+        "morning": {"title": "Morning"}
+    }
+    for private in (
+        "private-ma-account",
+        "spotify://",
+        "media_player.desk",
+        "cover.south",
+    ):
+        assert private not in str(public)
+
+    async def restart(raw):
+        editor = DashboardEditor(server.hass, parse_config(raw), CredentialStore())
+        await editor.async_load()
+        return editor.snapshot()
+
+    normal = await restart(_server_config())
+    assert normal["dashboards"] == expected["dashboards"]
+    assert normal["revision"] != expected["revision"]
+    raw = _server_config()
+    raw["dashboards"]["room"]["title"] = "New YAML title"
+    del raw["dashboards"]["other"]
+    changed = (await restart(raw))["dashboards"]
+    assert set(changed) == {"room", "extra"}
+    assert changed["room"]["title"] == "New YAML title"
+    assert changed["extra"] == expected["dashboards"]["extra"]
+    restored = (await restart(_server_config()))["dashboards"]
+    assert restored["room"]["title"] == "Private room"
+    assert restored["other"]["title"] == "Private other"
+    assert "guest" not in restored
+
+
 def test_invalid_configuration_prevents_view_setup():
     bad = _server_config()
     bad["allowed_networks"] = []
     with pytest.raises(validation.Invalid):
         parse_config(bad)
+
+
+@pytest.mark.parametrize("suffix", ["", ".corrupt.test"])
+async def test_editor_unreadable_storage_cannot_restore_yaml_grants(
+    dashboard_server, suffix
+):
+    server = dashboard_server
+    path = Path(server.hass.config.path(".storage", f"{DOMAIN}.dashboards{suffix}"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+    editor = DashboardEditor(
+        server.hass, parse_config(_server_config()), CredentialStore()
+    )
+    with pytest.raises(HomeAssistantError, match="Restore Restricted Dashboard"):
+        await editor.async_load()
+
+
+async def test_editor_changed_local_entity_requires_a_new_proof(dashboard_server):
+    server = dashboard_server
+    snapshot = await server.editor_snapshot()
+    old = await server.csrf("guest")
+    dashboard = snapshot["dashboards"]["guest"]
+    dashboard["lights"]["lamp"]["entity_id"] = "light.other"
+    assert (await server.edit(snapshot, "update", "guest", dashboard)).status == 200
+    assert (await server.post("guest", "action", _LAMP, csrf=old)).status == 403
+    assert not server.service_calls
+    fresh = await server.csrf("guest")
+    assert fresh != old
+    assert (await server.post("guest", "action", _LAMP, csrf=fresh)).status == 200
+    assert server.service_calls[0]["entity_id"] == "light.other"
+
+
+async def test_editor_accepts_room_larger_than_guest_request_limit(dashboard_server):
+    server = dashboard_server
+    snapshot = await server.editor_snapshot()
+    room = {
+        "title": "Multiple lights",
+        "lights": {
+            f"light_{n}": {
+                "entity_id": f"light.room_{n}",
+                "actions": ["turn_on", "turn_off"],
+            }
+            for n in range(40)
+        },
+    }
+    added = await server.edit(snapshot, "create", "large", room)
+    assert added.status == 200
+    assert (await added.json())["dashboards"]["large"]["lights"] == room["lights"]
+    rejected = await server.edit(
+        await added.json(), "update", "large", {**room, "title": "a" * 65536}
+    )
+    assert rejected.status == 400
+    assert await rejected.json() == {"error": "request_too_large"}

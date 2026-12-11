@@ -7,7 +7,16 @@ const pollInterval = 4000;
 const locales = new Map();
 const cards = [];
 const byId = (id) => document.getElementById(id);
-const groups = ["lights", "players", "scripts"];
+const groups = ["lights", "covers", "players", "scripts"];
+const sliderTypes = {
+  lights: { field: "brightness", action: "set_brightness" },
+  covers: { field: "position", action: "set_cover_position" },
+  players: { field: "volume", action: "volume_set" },
+};
+const mediaChoices = [
+  { field: "favorites", action: "play_favorite", label: "favorites" },
+  { field: "spotify_presets", action: "play_spotify", label: "spotify" },
+];
 const screenElements = {
   loading: byId("loading"),
   pairing: byId("pairing"),
@@ -247,7 +256,12 @@ function actionButton(label, name, onClick) {
   };
 }
 
-function slider(label, id, maximum, change, limit) {
+function slider(group, alias, name, config) {
+  const { field, action } = sliderTypes[group];
+  const id = group + "-" + alias;
+  const label = message(field);
+  const isVolume = group === "players";
+  const maximum = isVolume ? Math.round(config.max_volume * 100) : 100;
   const wrapper = textElement("div", "");
   const heading = textElement("div", "", "slider-header");
   const caption = textElement("label", label);
@@ -257,22 +271,30 @@ function slider(label, id, maximum, change, limit) {
   heading.append(caption, display);
   const input = document.createElement("input");
   input.id = id;
+  input.setAttribute("aria-label", label + " · " + name);
   input.type = "range";
   input.min = "0";
   input.max = String(maximum);
-  input.step = limit ? "0.1" : "1";
+  input.step = "1";
   wrapper.append(heading, input);
-  if (limit) {
+  if (isVolume) {
     const cap = textElement("p", message("volumeLimit").replace("{value}", percent(maximum)), "slider-limit");
-    cap.id = id + "-limit";
+    cap.id = "limit-" + id;
     input.setAttribute("aria-describedby", cap.id);
     wrapper.append(cap);
+  } else if (group === "covers") {
+    const ends = textElement("div", "", "slider-endpoints");
+    ends.append(textElement("span", message("cover_closed")), textElement("span", message("cover_open")));
+    ends.id = "ends-" + id;
+    input.setAttribute("aria-describedby", ends.id);
+    wrapper.append(ends);
   }
 
   let remoteValue;
   let timer;
   let draft;
   let sending = false;
+  let queued = false;
 
   function showValue(value) {
     display.textContent = Number.isFinite(value) ? percent(value) : message("valueUnknown");
@@ -285,44 +307,70 @@ function slider(label, id, maximum, change, limit) {
   }
 
   async function submit() {
-    if (sending || input.disabled || !input.isConnected || draft === undefined) {
+    if (input.disabled || !input.isConnected || draft === undefined) {
       return;
     }
+    if (sending) {
+      queued = true;
+      return;
+    }
+    queued = false;
     sending = true;
-    const value = draft;
+    const value = isVolume ? Math.min(config.max_volume, draft / 100) : draft;
     draft = undefined;
     try {
-      await change(value);
+      await sendAction(alias, action, value);
     } finally {
       sending = false;
       if (draft === undefined) {
         useRemoteValue();
-      } else if (timer === undefined) {
+      } else if (queued) {
         void submit();
       }
     }
   }
 
-  input.addEventListener("input", () => {
-    draft = Math.min(maximum, input.valueAsNumber);
-    showValue(draft);
+  function cancel() {
+    clearTimeout(timer);
+    timer = undefined;
+    draft = undefined;
+    queued = false;
+    useRemoteValue();
+  }
+
+  function schedule() {
     clearTimeout(timer);
     timer = setTimeout(() => {
       timer = undefined;
       void submit();
     }, 250);
+  }
+
+  input.addEventListener("input", () => {
+    queued = false;
+    draft = Math.min(maximum, input.valueAsNumber);
+    showValue(draft);
+    clearTimeout(timer);
+    timer = undefined;
+    if (group !== "covers") {
+      schedule();
+    }
   });
+  if (group === "covers") {
+    // Send a shade position only after the user commits the slider movement.
+    input.addEventListener("change", schedule);
+    input.addEventListener("pointercancel", cancel);
+  }
   return {
     element: wrapper,
-    update(value, enabled) {
-      remoteValue = value;
-      input.disabled = !enabled || signingOut;
+    cancel,
+    update(device) {
+      const value = device[field];
+      remoteValue = isVolume && value != null ? value * 100 : value;
+      input.disabled = !device.available || !device.actions.includes(action) || signingOut;
       if (input.disabled) {
-        clearTimeout(timer);
-        timer = undefined;
-        draft = undefined;
-      }
-      if (draft === undefined && !sending) {
+        cancel();
+      } else if (draft === undefined && !sending) {
         useRemoteValue();
       }
     },
@@ -338,7 +386,13 @@ function card(group, alias, config) {
   const element = textElement("article", "", "card");
   const header = textElement("header", "", "card-header");
   const status = textElement("span", "", "device-status");
-  header.append(textElement("h3", name), status);
+  const heading = textElement("div", "", "device-name");
+  heading.append(textElement("h3", name));
+  if (group === "players" && config.provider) {
+    const provider = config.provider === "music_assistant" ? "Music Assistant" : "Sonos";
+    heading.append(textElement("p", provider, "provider"));
+  }
+  header.append(heading, status);
   element.append(header);
 
   const track = textElement("div", "");
@@ -352,11 +406,21 @@ function card(group, alias, config) {
   const controls = textElement("div", "", "controls");
   const buttons = new Map();
   const actions = config.configured_actions ?? config.actions;
+  const sliderAction = sliderTypes[group]?.action;
+  const muteOnly = group === "players" && config.max_volume === 0;
+  const level = actions.includes(sliderAction) && !muteOnly ? slider(group, alias, name, config) : undefined;
   for (const action of actions) {
-    if (["set_brightness", "volume_set", "play_favorite"].includes(action)) {
+    if (mediaChoices.some((choice) => choice.action === action) || (level && action === sliderAction)) {
       continue;
     }
-    const button = actionButton(message(action), name, () => sendAction(alias, action));
+    const mute = action === "volume_set" && muteOnly;
+    const button = actionButton(message(mute ? "mute" : action), name, () => {
+      if (group === "covers" || group === "lights") {
+        // A pending slider request must not restart a stopped shade or switch a light back on.
+        level?.cancel();
+      }
+      return sendAction(alias, action, mute ? 0 : undefined);
+    });
     buttons.set(action, button);
     controls.append(button.element);
   }
@@ -364,30 +428,27 @@ function card(group, alias, config) {
     element.append(controls);
   }
 
-  const hasBrightness = actions.includes("set_brightness");
-  const hasVolume = actions.includes("volume_set");
-  const maximumVolume = config.max_volume * 100;
-  const dimmer = hasBrightness
-    ? slider(message("brightness"), group + "-" + alias, 100, (value) => sendAction(alias, "set_brightness", value))
-    : undefined;
-  const volume = hasVolume
-    ? slider(message("volume"), group + "-" + alias, maximumVolume,
-      (value) => sendAction(alias, "volume_set", Math.min(config.max_volume, value / 100)), true)
-    : undefined;
-  if (dimmer || volume) {
-    element.append((dimmer ?? volume).element);
+  if (level) {
+    element.append(level.element);
   }
 
-  const favorites = [];
-  const favoriteControls = textElement("div", "", "controls");
-  for (const [key, favorite] of Object.entries(config.favorites ?? {})) {
-    const button = actionButton(favorite.title, name, () => sendAction(alias, "play_favorite", key));
-    favorites.push(button);
-    favoriteControls.append(button.element);
-  }
-  if (favorites.length) {
-    const section = textElement("section", "", "favorites");
-    section.append(textElement("h4", message("favorites")), favoriteControls);
+  const choiceButtons = [];
+  for (const { field, action, label } of mediaChoices) {
+    const choices = Object.entries(config[field] ?? {});
+    if (!choices.length) {
+      continue;
+    }
+    const section = textElement("section", "", "media-choices");
+    const selection = textElement("div", "", "controls");
+    section.append(textElement("h4", message(label)), selection);
+    for (const [key, choice] of choices) {
+      const caption = action === "play_spotify"
+        ? message("playPreset").replace("{title}", () => choice.title)
+        : choice.title;
+      const button = actionButton(caption, name, () => sendAction(alias, action, key));
+      choiceButtons.push({ action, button });
+      selection.append(button.element);
+    }
     element.append(section);
   }
 
@@ -400,12 +461,20 @@ function card(group, alias, config) {
       if (device.available && group === "lights") {
         state = device.on ? "lightOn" : "lightOff";
       }
+      if (device.available && group === "covers") {
+        const shade = "cover_" + device.state;
+        if (device.state === "open" && device.position > 0 && device.position < 100) {
+          state = "cover_partial";
+        } else if (Object.hasOwn(locales.get(language), shade)) {
+          state = shade;
+        }
+      }
       if (device.available && group === "players") {
         const playback = "player_" + device.playback_state;
         state = Object.hasOwn(locales.get(language), playback) ? playback : state;
       }
       status.textContent = message(state);
-      status.classList.toggle("active", state === "lightOn" || state === "player_playing");
+      status.classList.toggle("active", ["lightOn", "player_playing", "cover_opening", "cover_closing"].includes(state));
       if (group === "players") {
         title.textContent = device.title ?? "";
         artist.textContent = device.artist ?? "";
@@ -417,26 +486,27 @@ function card(group, alias, config) {
           button.element.setAttribute("aria-pressed", String(device.available && (action === "turn_on") === device.on));
         }
       }
-      dimmer?.update(device.brightness, device.available && device.actions.includes("set_brightness"));
-      volume?.update(device.volume == null ? null : device.volume * 100,
-        device.available && device.actions.includes("volume_set"));
-      for (const favorite of favorites) {
-        favorite.update(device.available && device.actions.includes("play_favorite"));
+      level?.update(device);
+      for (const { action, button } of choiceButtons) {
+        button.update(device.available && device.actions.includes(action));
       }
     },
   };
 }
 
 function render(snapshot) {
-  const nextLayout = JSON.stringify([language, groups.map((group) => Object.entries(snapshot[group]).map(
-    ([alias, device]) => [alias, device.configured_actions ?? device.actions, device.max_volume, device.favorites],
+  const nextLayout = JSON.stringify([language, groups.map((group) => Object.entries(snapshot[group] ?? {}).map(
+    ([alias, device]) => [
+      alias, device.configured_actions ?? device.actions, device.provider, device.max_volume,
+      device.favorites, device.spotify_presets,
+    ],
   ))]);
   if (layout !== nextLayout) {
     layout = nextLayout;
     const content = document.createDocumentFragment();
     cards.length = 0;
     for (const group of groups) {
-      const entries = Object.entries(snapshot[group]);
+      const entries = Object.entries(snapshot[group] ?? {});
       if (!entries.length) {
         continue;
       }

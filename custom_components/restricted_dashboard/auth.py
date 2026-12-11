@@ -56,6 +56,7 @@ class CredentialStore:
         self._budgets: dict[str, OrderedDict[str | bytes, tuple[float, int]]] = (
             defaultdict(OrderedDict)
         )
+        self._local_scopes: dict[str, str] = {}
         self.closed = False
 
     def _digest(self, *parts: str) -> bytes:
@@ -122,16 +123,26 @@ class CredentialStore:
         self._sessions.pop(dashboard, None)
         self._pairing.pop(dashboard, None)
 
+    def change_dashboard(self, dashboard: str, *, local: bool) -> None:
+        """Invalidate stale browser proofs when the targets behind aliases change."""
+        self.revoke_dashboard(dashboard)
+        if local:
+            self._local_scopes[dashboard] = secrets.token_hex(16)
+        else:
+            self._local_scopes.pop(dashboard, None)
+
     def close(self) -> None:
         """Invalidate all credentials and release runtime state at shutdown."""
         self.closed = True
         self._sessions.clear()
         self._pairing.clear()
         self._budgets.clear()
+        self._local_scopes.clear()
 
     def csrf_token(self, purpose: str, dashboard: str, origin: str, key: str) -> str:
         """Derive a purpose-bound CSRF proof without storing a browser secret."""
-        return self._digest("csrf", purpose, dashboard, origin, key).hex()
+        scope = self._local_scopes.get(dashboard, "") if purpose == "local" else ""
+        return self._digest("csrf", purpose, dashboard, origin, key, scope).hex()
 
     def allow(self, category: str, key: str | bytes) -> bool:
         """Apply a fixed-window budget without growing indefinitely."""

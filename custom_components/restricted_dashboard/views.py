@@ -9,12 +9,14 @@ from functools import wraps
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from typing import Any
 
+import probatio as validation
 from aiohttp import web
 from aiohttp.web_protocol import RequestPayloadError
 from aiohttp.web_urldispatcher import AbstractRoute
 from hass_nabucasa.remote import is_cloud_request
 from homeassistant.components.http.const import KEY_HASS_USER
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, valid_entity_id
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.http import HomeAssistantView, request_handler_factory
 
 from .actions import ActionError, async_execute_action
@@ -29,7 +31,9 @@ from .const import (
     SESSION_LIFETIME,
     SHELL_PATH,
 )
+from .editor import DashboardEditor, StaleRevision
 from .permissions import state_snapshot
+from .spotify import async_spotify_accounts
 
 _SECURITY_HEADERS = {
     "Cache-Control": "no-store",
@@ -161,7 +165,9 @@ def _unique_json_object(items: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-async def _json_body(request: web.Request) -> dict[str, Any]:
+async def _json_body(
+    request: web.Request, limit: int = MAX_REQUEST_BYTES
+) -> dict[str, Any]:
     content_types = request.headers.getall("Content-Type", [])
     if (
         len(content_types) != 1
@@ -169,18 +175,15 @@ async def _json_body(request: web.Request) -> dict[str, Any]:
         or request.headers.getall("Content-Encoding", []) not in ([], ["identity"])
     ):
         raise RequestError(400, "invalid_request")
-    if (
-        request.content_length is not None
-        and request.content_length > MAX_REQUEST_BYTES
-    ):
+    if request.content_length is not None and request.content_length > limit:
         raise RequestError(400, "request_too_large")
 
     try:
         async with asyncio.timeout(_BODY_TIMEOUT):
             body = bytearray()
-            async for chunk in request.content.iter_chunked(MAX_REQUEST_BYTES + 1):
+            async for chunk in request.content.iter_chunked(limit + 1):
                 body.extend(chunk)
-                if len(body) > MAX_REQUEST_BYTES:
+                if len(body) > limit:
                     raise RequestError(400, "request_too_large")
         payload = json.loads(
             body.decode("utf-8"),
@@ -223,9 +226,14 @@ class DashboardView(HomeAssistantView):
     ) -> list[AbstractRoute]:
         """Use HA's view wrapper and omit its automatic configured CORS policy."""
         assert self.url is not None
-        method = "POST" if hasattr(self, "post") else "GET"
-        handler = request_handler_factory(hass, self, getattr(self, method.lower()))
-        return [router.add_route(method, self.url, handler, name=self.name)]
+        routes = []
+        for method in ("GET", "POST"):
+            if (handler := getattr(self, method.lower(), None)) is not None:
+                wrapped = request_handler_factory(hass, self, handler)
+                routes.append(
+                    router.add_route(method, self.url, wrapped, name=self.name)
+                )
+        return routes
 
     def _boundary(
         self, request: web.Request, *, check_fetch_site: bool = True
@@ -366,8 +374,13 @@ class DashboardMutationView(DashboardView):
         )
 
         def still_authorized() -> bool:
-            return not self.credentials.closed and (
-                digest is None or self._session(request, dashboard_id, origin) == digest
+            return (
+                not self.credentials.closed
+                and self.settings.dashboards.get(dashboard_id) is dashboard
+                and (
+                    digest is None
+                    or self._session(request, dashboard_id, origin) == digest
+                )
             )
 
         payload = await _json_body(request)
@@ -424,17 +437,12 @@ class DashboardMutationView(DashboardView):
         return response
 
 
-class DashboardAdminView(DashboardView):
-    """Manage a dashboard through HA's authenticated administrator API."""
+class AdminView(DashboardView):
+    """Require both Core's authentication and a direct administrator request."""
 
     requires_auth = True
-    url = f"{API_PATH}/{{dashboard_id}}/admin/{{operation:pair|revoke}}"
-    name = "restricted_dashboard:admin"
 
-    @_safe_errors
-    async def post(
-        self, request: web.Request, dashboard_id: str, operation: str
-    ) -> web.Response:
+    def _admin_origin(self, request: web.Request) -> str:
         client, origin = self._boundary(request)
         self._allow("admin_ip", client)
         auth_headers = request.headers.getall("Authorization", [])
@@ -448,6 +456,20 @@ class DashboardAdminView(DashboardView):
             or not user.is_admin
         ):
             raise RequestError(403, "admin_required")
+        return origin
+
+
+class DashboardAdminView(AdminView):
+    """Manage a dashboard through HA's authenticated administrator API."""
+
+    url = f"{API_PATH}/{{dashboard_id}}/admin/{{operation:pair|revoke}}"
+    name = "restricted_dashboard:admin"
+
+    @_safe_errors
+    async def post(
+        self, request: web.Request, dashboard_id: str, operation: str
+    ) -> web.Response:
+        origin = self._admin_origin(request)
         dashboard = self._dashboard(dashboard_id, origin)
         if dashboard is None:
             raise RequestError(404, "not_found")
@@ -457,6 +479,8 @@ class DashboardAdminView(DashboardView):
             raise RequestError(400, "invalid_request")
         if self.credentials.closed:
             raise RequestError(503, "unavailable")
+        if self.settings.dashboards.get(dashboard_id) is not dashboard:
+            raise RequestError(409, "stale_revision")
         if operation == "pair":
             return _json(
                 {
@@ -466,3 +490,52 @@ class DashboardAdminView(DashboardView):
             )
         self.credentials.revoke_dashboard(dashboard_id)
         return _json()
+
+
+class DashboardEditorView(AdminView):
+    """Read or edit a single room using the signed-in HA administrator's session."""
+
+    url = f"{API_PATH}/admin/config"
+    name = "restricted_dashboard:editor"
+    max_body_size = 65536
+
+    def __init__(self, editor: DashboardEditor) -> None:
+        super().__init__(editor.hass, editor.settings, editor.credentials, b"")
+        self.editor = editor
+
+    def _authorize(self, request: web.Request) -> None:
+        origin = self._admin_origin(request)
+        if not origin.startswith("https://"):
+            raise RequestError(403, "https_required")
+
+    @_safe_errors
+    async def get(self, request: web.Request) -> web.Response:
+        self._authorize(request)
+        return _json(self.editor.snapshot())
+
+    @_safe_errors
+    async def post(self, request: web.Request) -> web.Response:
+        self._authorize(request)
+        payload = await _json_body(request, self.max_body_size)
+        if payload.get("operation") == "accounts":
+            entity = payload.get("entity_id")
+            if (
+                payload.keys() != {"operation", "entity_id"}
+                or not isinstance(entity, str)
+                or not entity.startswith("media_player.")
+                or not valid_entity_id(entity)
+            ):
+                raise RequestError(400, "invalid_request")
+            return _json({"accounts": await async_spotify_accounts(self.hass, entity)})
+        try:
+            # Finish the durable update even if the administrator closes the tab.
+            await asyncio.shield(
+                self.hass.async_create_task(self.editor.async_change(payload))
+            )
+        except StaleRevision:
+            raise RequestError(409, "stale_revision") from None
+        except validation.Invalid, ValueError, TypeError:
+            raise RequestError(400, "invalid_configuration") from None
+        except HomeAssistantError, OSError:
+            raise RequestError(503, "storage_error") from None
+        return _json(self.editor.snapshot())

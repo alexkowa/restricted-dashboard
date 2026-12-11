@@ -2,6 +2,12 @@
 
 from typing import Any
 
+from homeassistant.components.cover.const import (
+    CoverDeviceClass,
+    CoverEntityFeature,
+    CoverEntityStateAttribute,
+    CoverState,
+)
 from homeassistant.components.light.const import (
     COLOR_MODES_BRIGHTNESS,
     LightEntityCapabilityAttribute,
@@ -25,8 +31,24 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 
-from .config import Dashboard, Light, Player, Target
+from .config import Cover, Dashboard, Light, Player, Target
+from .music_assistant import music_assistant_solo, music_assistant_target
 
+SHADE_CLASSES = frozenset(
+    {
+        CoverDeviceClass.AWNING,
+        CoverDeviceClass.BLIND,
+        CoverDeviceClass.CURTAIN,
+        CoverDeviceClass.SHADE,
+        CoverDeviceClass.SHUTTER,
+    }
+)
+COVER_FEATURES = {
+    "open_cover": CoverEntityFeature.OPEN,
+    "close_cover": CoverEntityFeature.CLOSE,
+    "stop_cover": CoverEntityFeature.STOP,
+    "set_cover_position": CoverEntityFeature.SET_POSITION,
+}
 PLAYER_FEATURES = {
     "play": MediaPlayerEntityFeature.PLAY,
     "pause": MediaPlayerEntityFeature.PAUSE,
@@ -35,6 +57,7 @@ PLAYER_FEATURES = {
     "previous_track": MediaPlayerEntityFeature.PREVIOUS_TRACK,
     "volume_set": MediaPlayerEntityFeature.VOLUME_SET,
     "play_favorite": MediaPlayerEntityFeature.PLAY_MEDIA,
+    "play_spotify": MediaPlayerEntityFeature.PLAY_MEDIA,
 }
 PLAYBACK_ACTIONS = PLAYER_FEATURES.keys() - {"volume_set"}
 _PLAYBACK_STATES = frozenset(
@@ -58,7 +81,20 @@ def available_state(hass: HomeAssistant, target: Target) -> State | None:
     if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
         return None
     if isinstance(target, Player):
-        if sonos_registry_entry(hass, target.entity_id) is None:
+        if target.provider == "music_assistant":
+            if not music_assistant_solo(hass, target, state):
+                return None
+        elif sonos_registry_entry(hass, target.entity_id) is None:
+            return None
+    elif isinstance(target, Cover):
+        registry = er.async_get(hass).async_get(target.entity_id)
+        if (
+            registry is None
+            or registry.disabled
+            or registry.platform != "overkiz"
+            or registry.original_device_class not in SHADE_CLASSES
+            or state.state not in CoverState
+        ):
             return None
     elif state.state not in (STATE_ON, STATE_OFF):
         return None
@@ -71,15 +107,25 @@ def reported_solo(state: State) -> bool:
     return isinstance(members, (list, tuple)) and tuple(members) == (state.entity_id,)
 
 
-def supports_action(target: Target, state: State, action: str) -> bool:
+def supports_action(
+    hass: HomeAssistant, target: Target, state: State, action: str
+) -> bool:
     """Check relevant HA capabilities without executing or exposing them."""
-    if isinstance(target, Player):
+    if isinstance(target, (Player, Cover)):
+        if (
+            isinstance(target, Player)
+            and target.provider == "music_assistant"
+            and action == "volume_set"
+            and music_assistant_target(hass, target.entity_id, volume=True) is None
+        ):
+            return False
         features = state.attributes.get(ATTR_SUPPORTED_FEATURES)
+        required = PLAYER_FEATURES if isinstance(target, Player) else COVER_FEATURES
         return (
             isinstance(features, int)
             and not isinstance(features, bool)
             and features >= 0
-            and bool(features & PLAYER_FEATURES[action])
+            and bool(features & required[action])
         )
     if isinstance(target, Light) and action == "set_brightness":
         modes = state.attributes.get(
@@ -112,12 +158,27 @@ def _light_state(state: State | None) -> dict[str, Any]:
     }
 
 
+def _cover_state(state: State | None) -> dict[str, Any]:
+    position = (
+        state.attributes.get(CoverEntityStateAttribute.CURRENT_POSITION)
+        if state
+        else None
+    )
+    return {
+        "state": state.state if state else None,
+        "position": position
+        if type(position) is int and 0 <= position <= 100
+        else None,
+    }
+
+
 def _player_state(player: Player, state: State | None, solo: bool) -> dict[str, Any]:
     # Sonos exposes the group coordinator's media. Suppress it when the group
     # is unknown or contains a speaker that may not belong to this dashboard.
     solo_state = state if solo else None
     volume = state.attributes.get(ATTR_MEDIA_VOLUME_LEVEL) if state else None
     return {
+        "provider": player.provider,
         "playback_state": (
             solo_state.state
             if solo_state and solo_state.state in _PLAYBACK_STATES
@@ -140,7 +201,11 @@ def _player_state(player: Player, state: State | None, solo: bool) -> dict[str, 
 
 def _target_state(hass: HomeAssistant, target: Target) -> dict[str, Any]:
     state = available_state(hass, target)
-    solo = isinstance(target, Player) and state is not None and reported_solo(state)
+    solo = (
+        isinstance(target, Player)
+        and state is not None
+        and (target.provider == "music_assistant" or reported_solo(state))
+    )
     result: dict[str, Any] = {
         "available": state is not None,
         "configured_actions": target.actions,
@@ -148,7 +213,7 @@ def _target_state(hass: HomeAssistant, target: Target) -> dict[str, Any]:
             action
             for action in target.actions
             if state is not None
-            and supports_action(target, state, action)
+            and supports_action(hass, target, state, action)
             and (
                 not isinstance(target, Player) or action not in PLAYBACK_ACTIONS or solo
             )
@@ -156,13 +221,28 @@ def _target_state(hass: HomeAssistant, target: Target) -> dict[str, Any]:
     }
     if isinstance(target, Light):
         result.update(_light_state(state))
-    if isinstance(target, Player):
+    elif isinstance(target, Cover):
+        result.update(_cover_state(state))
+    elif isinstance(target, Player):
         result.update(_player_state(target, state, solo))
+        if (
+            target.provider == "music_assistant"
+            and "volume_set" not in result["actions"]
+        ):
+            result["volume"] = None
     return result
 
 
 def state_snapshot(hass: HomeAssistant, dashboard: Dashboard) -> dict[str, Any]:
     """Return only the configured aliases and small, explicit state fields."""
+    players = {
+        alias: _target_state(hass, player)
+        for alias, player in dashboard.players.items()
+    }
+    if spotify := dashboard.spotify:
+        players[spotify.player]["spotify_presets"] = {
+            alias: {"title": preset.title} for alias, preset in spotify.presets.items()
+        }
     return {
         "title": dashboard.title,
         "language": dashboard.language,
@@ -170,10 +250,11 @@ def state_snapshot(hass: HomeAssistant, dashboard: Dashboard) -> dict[str, Any]:
             alias: _target_state(hass, light)
             for alias, light in dashboard.lights.items()
         },
-        "players": {
-            alias: _target_state(hass, player)
-            for alias, player in dashboard.players.items()
+        "covers": {
+            alias: _target_state(hass, cover)
+            for alias, cover in dashboard.covers.items()
         },
+        "players": players,
         "scripts": {
             alias: _target_state(hass, script)
             for alias, script in dashboard.scripts.items()

@@ -77,6 +77,8 @@ h3 { font-size: 1.2rem; }
 }
 
 .device-status.active { color: #164531; background: var(--accent-soft); }
+.device-name { min-width: 0; }
+.provider { margin-top: .2rem; color: var(--muted); font-size: .875rem; }
 .muted, .pairing-card p:not(.notice), #loading { color: var(--muted); }
 .track-title { font-weight: 650; }
 .track-artist { color: var(--muted); }
@@ -130,7 +132,8 @@ button:disabled { background: #f2f4f2; color: #617169; cursor: default; }
   font-variant-numeric: tabular-nums;
 }
 
-.slider-limit { color: var(--muted); font-size: .875rem; }
+.slider-limit, .slider-endpoints { color: var(--muted); font-size: .875rem; }
+.slider-endpoints { display: flex; justify-content: space-between; gap: .5rem; }
 
 input[type="range"] {
   display: block;
@@ -140,12 +143,12 @@ input[type="range"] {
   accent-color: var(--accent);
 }
 
-.favorites {
+.media-choices {
   display: grid;
   gap: .5rem;
 }
 
-.favorites h4 { font-size: 1rem; margin: 0; }
+.media-choices h4 { font-size: 1rem; margin: 0; }
 
 .pairing-card { max-width: 30rem; }
 
@@ -175,4 +178,9 @@ button[type="submit"] { margin-top: .25rem; }
   color: #71341f;
 }
 
-#action-error { margin-bottom: 1.25rem; }
+#action-error {
+  position: sticky;
+  top: .5rem;
+  z-index: 1;
+  margin-bottom: 1.25rem;
+}

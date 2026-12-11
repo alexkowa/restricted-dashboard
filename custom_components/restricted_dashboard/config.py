@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import probatio as validation
@@ -10,9 +11,17 @@ from homeassistant.core import valid_entity_id
 
 from .const import DOMAIN
 
+if TYPE_CHECKING:
+    from .spotify import Spotify
+
 type Network = IPv4Network | IPv6Network
 
 LIGHT_ACTIONS = frozenset({"turn_on", "turn_off", "set_brightness"})
+COVER_ACTIONS = frozenset(
+    {"open_cover", "close_cover", "stop_cover", "set_cover_position"}
+)
+PLAYER_PROVIDERS = ("sonos", "music_assistant")
+LIBRARY_MEDIA_TYPES = ("track", "album", "artist", "playlist", "radio")
 PLAYER_ACTIONS = frozenset(
     {
         "play",
@@ -22,6 +31,7 @@ PLAYER_ACTIONS = frozenset(
         "previous_track",
         "volume_set",
         "play_favorite",
+        "play_spotify",
     }
 )
 FAVORITE_CONTENT_TYPE = "favorite_item_id"
@@ -32,14 +42,16 @@ _ORIGIN = re.compile(
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _LEGACY_IP_LABEL = re.compile(r"(?:[0-9]+|0x[0-9a-f]*)")
 _FAVORITE_ID = re.compile(r"FV:[0-9]{1,10}/[0-9]{1,10}")
+_LIBRARY_ID = re.compile(r"[1-9][0-9]{0,17}")
 
 
 @dataclass(frozen=True, slots=True)
 class Favorite:
-    """A fixed Sonos favorite and its dashboard title."""
+    """A fixed provider-specific favorite and its dashboard title."""
 
     media_content_id: str
     title: str
+    media_content_type: str = FAVORITE_CONTENT_TYPE
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,13 +63,22 @@ class Light:
 
 
 @dataclass(frozen=True, slots=True)
+class Cover:
+    """One explicitly configured Overkiz shade."""
+
+    entity_id: str
+    actions: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Player:
-    """One explicitly configured Sonos player."""
+    """One explicitly configured speaker with a pinned integration."""
 
     entity_id: str
     actions: tuple[str, ...]
     max_volume: float
     favorites: dict[str, Favorite]
+    provider: str = "sonos"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +89,7 @@ class Script:
     actions: tuple[str, ...] = ("run",)
 
 
-type Target = Light | Player | Script
+type Target = Light | Cover | Player | Script
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,8 +100,10 @@ class Dashboard:
     language: str
     access_mode: str
     lights: dict[str, Light]
+    covers: dict[str, Cover]
     players: dict[str, Player]
     scripts: dict[str, Script]
+    spotify: Spotify | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,7 +201,7 @@ def _max_volume(value: object) -> float:
     if type(value) not in (int, float) or not 0 <= value <= 1:
         raise validation.Invalid("expected a volume limit between 0 and 1")
     if round(value, 2) != value:
-        raise validation.Invalid("the Sonos volume limit must use whole percentages")
+        raise validation.Invalid("the volume limit must use whole percentages")
     return float(value)
 
 
@@ -188,10 +211,22 @@ def _favorite_id(value: object) -> str:
     return value
 
 
+def _library_id(value: object) -> str:
+    if not isinstance(value, str) or not _LIBRARY_ID.fullmatch(value):
+        raise validation.Invalid("expected a quoted positive decimal library ID")
+    return value
+
+
 _LIGHT_SCHEMA = validation.Schema(
     {
         validation.Required("entity_id"): lambda value: _entity_id(value, "light"),
         validation.Required("actions"): lambda value: _actions(value, LIGHT_ACTIONS),
+    }
+)
+_COVER_SCHEMA = validation.Schema(
+    {
+        validation.Required("entity_id"): lambda value: _entity_id(value, "cover"),
+        validation.Required("actions"): lambda value: _actions(value, COVER_ACTIONS),
     }
 )
 _FAVORITE_SCHEMA = validation.Schema(
@@ -203,17 +238,28 @@ _FAVORITE_SCHEMA = validation.Schema(
         validation.Optional("title"): _validate_title,
     }
 )
-_FAVORITES_SCHEMA = validation.Schema({_validate_alias: _FAVORITE_SCHEMA})
+_LIBRARY_FAVORITE_SCHEMA = validation.Schema(
+    {
+        validation.Required("media_content_id"): _library_id,
+        validation.Required("media_content_type"): validation.In(LIBRARY_MEDIA_TYPES),
+        validation.Optional("title"): _validate_title,
+    }
+)
+_FAVORITE_SCHEMAS = {
+    "sonos": validation.Schema({_validate_alias: _FAVORITE_SCHEMA}),
+    "music_assistant": validation.Schema({_validate_alias: _LIBRARY_FAVORITE_SCHEMA}),
+}
 _PLAYER_SCHEMA = validation.Schema(
     {
         validation.Required("entity_id"): lambda value: _entity_id(
             value, "media_player"
         ),
         validation.Required("actions"): lambda value: _actions(value, PLAYER_ACTIONS),
-        validation.Optional("max_volume"): _max_volume,
-        validation.Optional("favorites", default=dict): validation.Any(
-            [], _FAVORITES_SCHEMA
+        validation.Optional("provider", default="sonos"): validation.In(
+            PLAYER_PROVIDERS
         ),
+        validation.Optional("max_volume"): _max_volume,
+        validation.Optional("favorites", default=dict): validation.Any([], dict),
     }
 )
 _DASHBOARD_SCHEMA = validation.Schema(
@@ -224,7 +270,9 @@ _DASHBOARD_SCHEMA = validation.Schema(
             ("paired", "local_only")
         ),
         validation.Optional("lights", default=dict): {_validate_alias: _LIGHT_SCHEMA},
+        validation.Optional("covers", default=dict): {_validate_alias: _COVER_SCHEMA},
         validation.Optional("players", default=dict): {_validate_alias: _PLAYER_SCHEMA},
+        validation.Optional("spotify"): dict,
         validation.Optional("scripts", default=dict): {
             _validate_alias: lambda value: _entity_id(value, "script")
         },
@@ -241,7 +289,8 @@ _SETTINGS_SCHEMA = validation.Schema(
 
 def _player(values: dict) -> Player:
     actions = values["actions"]
-    favorites = values["favorites"] or {}
+    provider = values["provider"]
+    favorites = _FAVORITE_SCHEMAS[provider](values["favorites"] or {})
     if ("play_favorite" in actions) != bool(favorites):
         raise validation.Invalid(
             "play_favorite and a nonempty favorite mapping are required together"
@@ -253,28 +302,38 @@ def _player(values: dict) -> Player:
         actions,
         values.get("max_volume", 0.30),
         {
-            alias: Favorite(favorite["media_content_id"], favorite.get("title", alias))
+            alias: Favorite(
+                favorite["media_content_id"],
+                favorite.get("title", alias),
+                favorite["media_content_type"],
+            )
             for alias, favorite in favorites.items()
         },
+        provider,
     )
 
 
 def _dashboard(values: dict) -> Dashboard:
+    from .spotify import parse_spotify
+
     lights = values["lights"]
-    players = values["players"]
+    covers = values["covers"]
+    players = {alias: _player(player) for alias, player in values["players"].items()}
     scripts = values["scripts"]
-    aliases = lights.keys() | players.keys() | scripts.keys()
+    aliases = lights.keys() | covers.keys() | players.keys() | scripts.keys()
     if not aliases:
         raise validation.Invalid("each dashboard requires at least one target")
-    if len(aliases) != len(lights) + len(players) + len(scripts):
+    if len(aliases) != len(lights) + len(covers) + len(players) + len(scripts):
         raise validation.Invalid("target aliases must be unique within a dashboard")
     return Dashboard(
         values["title"],
         values["language"],
         values["access_mode"],
         {alias: Light(**light) for alias, light in lights.items()},
-        {alias: _player(player) for alias, player in players.items()},
+        {alias: Cover(**cover) for alias, cover in covers.items()},
+        players,
         {alias: Script(script) for alias, script in scripts.items()},
+        parse_spotify(values.get("spotify"), players),
     )
 
 
@@ -283,11 +342,9 @@ def parse_config(raw: object) -> Settings:
     if isinstance(raw, Settings):
         return raw
     values = _SETTINGS_SCHEMA(raw)
-    if not all(
-        values[key] for key in ("allowed_networks", "allowed_origins", "dashboards")
-    ):
+    if not values["allowed_networks"] or not values["allowed_origins"]:
         raise validation.Invalid(
-            "allowed_networks, allowed_origins and dashboards must be nonempty"
+            "allowed_networks and allowed_origins must be nonempty"
         )
     networks = tuple(values["allowed_networks"])
     origins = frozenset(values["allowed_origins"])

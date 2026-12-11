@@ -2,9 +2,10 @@
 
 import json
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from homeassistant.components.cover.const import CoverEntityFeature
 from homeassistant.components.media_player.const import MediaPlayerEntityFeature
 from homeassistant.config_entries import ConfigEntries, ConfigEntryState
 from homeassistant.core import HomeAssistant
@@ -110,6 +111,15 @@ def test_config_accepts_both_families_and_applies_paired_default(yaml_settings):
     }
     assert settings.dashboards["room"].access_mode == "paired"
     assert settings.dashboards["other-room"].language == "en"
+    assert settings.dashboards["room"].players["speaker"].provider == "sonos"
+
+
+def test_empty_dashboard_map_supports_editor_setup(yaml_settings):
+    yaml_settings["dashboards"] = {}
+    assert parse_config(yaml_settings).dashboards == {}
+    for key in ("allowed_networks", "allowed_origins"):
+        with pytest.raises(validation.Invalid):
+            parse_config({**yaml_settings, key: []})
 
 
 @pytest.mark.parametrize(
@@ -137,6 +147,8 @@ def test_invalid_origins(value):
     [
         ("entity_id", "switch.room"),
         ("entity_id", "media_player.room,media_player.other"),
+        ("provider", "cast"),
+        ("provider", "music_assistant"),  # Sonos favorite
         ("actions", ["play", "join"]),
         ("actions", ["play", "play"]),
         ("max_volume", True),
@@ -342,3 +354,409 @@ async def test_entity_platform_and_supported_features_are_checked(core, dashboar
                 {"target": "lamp", "action": "set_brightness", "value": 30},
             )
         call.assert_not_awaited()
+
+
+@pytest.fixture
+def shades(yaml_settings):
+    yaml_settings["dashboards"]["room"] = {
+        "title": "Room",
+        "covers": {
+            "shade": {
+                "entity_id": "cover.room",
+                "actions": [
+                    "open_cover",
+                    "close_cover",
+                    "stop_cover",
+                    "set_cover_position",
+                ],
+            }
+        },
+    }
+    return parse_config(yaml_settings).dashboards["room"]
+
+
+@pytest.mark.parametrize(
+    "cover",
+    [
+        {"entity_id": "switch.room", "actions": ["open_cover"]},
+        {"entity_id": "cover.room", "actions": ["open_cover_tilt"]},
+        {"entity_id": "cover.room", "actions": ["toggle"]},
+        {"entity_id": "cover.room", "actions": ["stop_cover"], "speed": "slow"},
+    ],
+)
+def test_invalid_cover_configuration(yaml_settings, cover):
+    yaml_settings["dashboards"]["room"]["covers"] = {"shade": cover}
+    with pytest.raises(validation.Invalid):
+        parse_config(yaml_settings)
+
+
+async def test_overkiz_shade_state_and_service_mapping(core, shades):
+    er.async_get(core).async_get_or_create(
+        "cover",
+        "overkiz",
+        "example",
+        suggested_object_id="room",
+        original_device_class="shutter",
+    )
+    core.states.async_set(
+        "cover.room",
+        "closing",
+        {
+            "current_position": 74,
+            "supported_features": (
+                CoverEntityFeature.OPEN
+                | CoverEntityFeature.CLOSE
+                | CoverEntityFeature.SET_POSITION
+                | CoverEntityFeature.STOP
+            ),
+            "device_url": "private",
+        },
+    )
+    snapshot = state_snapshot(core, shades)
+    state = snapshot["covers"]["shade"]
+    assert state["state"] == "closing" and state["position"] == 74
+    assert state["available"] and state["actions"] == list(
+        shades.covers["shade"].actions
+    )
+    assert "private" not in json.dumps(snapshot)
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        for action in ("open_cover", "close_cover", "stop_cover"):
+            await async_execute_action(
+                core, shades, {"target": "shade", "action": action}
+            )
+            call.assert_awaited_with(
+                core.services,
+                "cover",
+                action,
+                {"entity_id": "cover.room"},
+                blocking=True,
+            )
+        for position in (0, 37, 100):
+            await async_execute_action(
+                core,
+                shades,
+                {"target": "shade", "action": "set_cover_position", "value": position},
+            )
+            call.assert_awaited_with(
+                core.services,
+                "cover",
+                "set_cover_position",
+                {"entity_id": "cover.room", "position": position},
+                blocking=True,
+            )
+        assert call.await_count == 6
+
+
+@pytest.mark.parametrize(
+    ("platform", "device_class"),
+    [
+        ("other", "shutter"),
+        ("overkiz", "garage"),
+        ("overkiz", "window"),
+        ("overkiz", "gate"),
+        ("overkiz", None),
+    ],
+)
+async def test_unapproved_cover_class_cannot_be_overridden_by_state(
+    core, shades, platform, device_class
+):
+    er.async_get(core).async_get_or_create(
+        "cover",
+        platform,
+        "example",
+        suggested_object_id="room",
+        original_device_class=device_class,
+    )
+    core.states.async_set(
+        "cover.room",
+        "open",
+        {"device_class": "shade", "current_position": 99, "supported_features": 15},
+    )
+    state = state_snapshot(core, shades)["covers"]["shade"]
+    assert not state["available"] and not state["actions"]
+    assert state["state"] is None and state["position"] is None
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        with pytest.raises(ActionError, match="target_unavailable"):
+            await async_execute_action(
+                core, shades, {"target": "shade", "action": "open_cover"}
+            )
+        call.assert_not_awaited()
+
+
+async def test_cover_feature_and_position_validation(core, shades):
+    er.async_get(core).async_get_or_create(
+        "cover",
+        "overkiz",
+        "example",
+        suggested_object_id="room",
+        original_device_class="blind",
+    )
+    core.states.async_set(
+        "cover.room",
+        "open",
+        {
+            "supported_features": CoverEntityFeature.SET_POSITION,
+            "current_position": 255,
+        },
+    )
+    state = state_snapshot(core, shades)["covers"]["shade"]
+    assert state["actions"] == ["set_cover_position"] and state["position"] is None
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        request = {"target": "shade", "action": "set_cover_position"}
+        for value in (None, True, 1.0, -1, 101, "20", {"position": 36}):
+            with pytest.raises(ActionError, match="invalid_action"):
+                await async_execute_action(core, shades, {**request, "value": value})
+        with pytest.raises(ActionError, match="action_unsupported"):
+            await async_execute_action(
+                core, shades, {"target": "shade", "action": "open_cover"}
+            )
+        call.assert_not_awaited()
+
+
+@pytest.fixture
+def music_settings(yaml_settings):
+    speaker = yaml_settings["dashboards"]["room"]["players"]["speaker"]
+    speaker["provider"] = "music_assistant"
+    speaker["favorites"] = {
+        "mix": {
+            "media_content_type": "playlist",
+            "media_content_id": "123",
+            "title": "Mix",
+        }
+    }
+    return yaml_settings
+
+
+@pytest.mark.parametrize(
+    ("media_type", "identifier"),
+    [
+        ("track", 123),
+        ("track", "-1"),
+        ("track", "0"),
+        ("track", "01"),
+        ("radio", "https://example.test/stream"),
+        ("radio", "../stream"),
+        ("playlist", "library://playlist/123"),
+        ("genre", "123"),
+        ("music", "123"),
+        ("favorite_item_id", "FV:2/12"),
+    ],
+)
+def test_invalid_library_favorite(music_settings, media_type, identifier):
+    speaker = music_settings["dashboards"]["room"]["players"]["speaker"]
+    speaker["favorites"]["mix"].update(
+        media_content_type=media_type, media_content_id=identifier
+    )
+    with pytest.raises(validation.Invalid):
+        parse_config(music_settings)
+
+
+@pytest.fixture
+def music(core, monkeypatch, music_settings):
+    dashboard = parse_config(music_settings).dashboards["room"]
+    registry = SimpleNamespace(
+        platform="music_assistant",
+        disabled=False,
+        unique_id="speaker-id",
+        config_entry_id="config-entry",
+    )
+    monkeypatch.setattr(
+        er, "async_get", lambda _hass: SimpleNamespace(async_get=lambda _: registry)
+    )
+    player = SimpleNamespace(
+        player_id=registry.unique_id,
+        type="player",
+        available=True,
+        group_members=[],
+        static_group_members=[],
+        volume_control="native",
+        synced_to=None,
+        active_group=None,
+        active_source=registry.unique_id,
+    )
+    mass = SimpleNamespace(
+        players={"speaker-id": player},
+        connection=SimpleNamespace(connected=True),
+        music=SimpleNamespace(verify_item_uri=AsyncMock(return_value=True)),
+        send_command=AsyncMock(return_value=vars(player).copy()),
+    )
+    entry = SimpleNamespace(
+        domain="music_assistant",
+        state=ConfigEntryState.LOADED,
+        runtime_data=SimpleNamespace(mass=mass),
+    )
+    monkeypatch.setattr(
+        core, "config_entries", SimpleNamespace(async_get_entry=lambda _: entry)
+    )
+    core.states.async_set(
+        _PLAYER,
+        "playing",
+        {
+            "mass_player_type": "player",
+            "group_members": [],
+            "active_queue": registry.unique_id,
+            "media_title": "Track",
+            "volume_level": 0.21,
+            "supported_features": (
+                MediaPlayerEntityFeature.PLAY
+                | MediaPlayerEntityFeature.PLAY_MEDIA
+                | MediaPlayerEntityFeature.VOLUME_SET
+            ),
+        },
+    )
+    return dashboard, mass
+
+
+async def test_music_assistant_scoped_calls(core, music):
+    dashboard, mass = music
+    state = state_snapshot(core, dashboard)["players"]["speaker"]
+    assert state["provider"] == "music_assistant"
+    assert state["actions"] == ["play", "volume_set", "play_favorite"]
+    assert state["title"] == "Track" and state["volume"] == 0.21
+    assert state["favorites"] == {"mix": {"title": "Mix"}}
+    assert "123" not in json.dumps(state) and "speaker-id" not in json.dumps(state)
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        await async_execute_action(
+            core, dashboard, {"target": "speaker", "action": "play"}
+        )
+        await async_execute_action(
+            core,
+            dashboard,
+            {"target": "speaker", "action": "volume_set", "value": 0.30},
+        )
+        await async_execute_action(
+            core,
+            dashboard,
+            {"target": "speaker", "action": "play_favorite", "value": "mix"},
+        )
+        assert [c.args[1:] for c in call.await_args_list] == [
+            ("media_player", "media_play", {"entity_id": _PLAYER}),
+            ("media_player", "volume_set", {"entity_id": _PLAYER, "volume_level": 0.3}),
+            (
+                "music_assistant",
+                "play_media",
+                {"entity_id": _PLAYER, "media_id": "library://playlist/123"},
+            ),
+        ]
+    mass.music.verify_item_uri.assert_awaited_once_with(
+        uri="library://playlist/123", user=None
+    )
+    assert mass.send_command.await_count == 3
+    mass.send_command.assert_awaited_with("players/get", player_id="speaker-id")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"type": "group"},
+        {"group_members": ["speaker-id", "hidden"]},
+        {"static_group_members": ["hidden"]},
+        {"active_group": "other"},
+        {"synced_to": "other"},
+        {"active_source": "other"},
+        {"player_id": "other"},
+        {"available": False},
+    ],
+)
+async def test_music_assistant_unverified_routing_is_blocked(core, music, change):
+    dashboard, mass = music
+    mass.send_command.return_value.update(change)
+    request = {"target": "speaker", "action": "volume_set", "value": 0.2}
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        with pytest.raises(ActionError, match="action_failed"):
+            await async_execute_action(core, dashboard, request)
+        vars(mass.players["speaker-id"]).update(change)
+        state = state_snapshot(core, dashboard)["players"]["speaker"]
+        assert not state["available"] and not state["actions"]
+        assert state["title"] is state["volume"] is None
+        with pytest.raises(ActionError, match="target_unavailable"):
+            await async_execute_action(core, dashboard, request)
+        call.assert_not_awaited()
+
+
+async def test_music_assistant_denials_and_post_await_checks(core, music):
+    dashboard, mass = music
+    request = {"target": "speaker", "action": "play_favorite", "value": "mix"}
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        for value in ("not-a-preset", "spotify://track/test", "library://playlist/456"):
+            with pytest.raises(ActionError):
+                await async_execute_action(core, dashboard, {**request, "value": value})
+        with pytest.raises(ActionError, match="invalid_action"):
+            await async_execute_action(
+                core,
+                dashboard,
+                {"target": "speaker", "action": "volume_set", "value": 0.31},
+            )
+        mass.music.verify_item_uri.assert_not_awaited()
+        mass.music.verify_item_uri.return_value = False
+        with pytest.raises(ActionError, match="action_failed"):
+            await async_execute_action(core, dashboard, request)
+        mass.send_command.assert_not_awaited()
+        mass.music.verify_item_uri.return_value = True
+        with pytest.raises(ActionError, match="pairing_required"):
+            await async_execute_action(
+                core, dashboard, request, authorize=lambda: False
+            )
+        del mass.send_command.return_value["synced_to"]
+        with pytest.raises(ActionError, match="action_failed"):
+            await async_execute_action(core, dashboard, request)
+        mass.send_command.side_effect = TimeoutError()
+        with pytest.raises(ActionError, match="action_failed"):
+            await async_execute_action(core, dashboard, request)
+
+        def detach(*args, **kwargs):
+            mass.connection.connected = False
+            return vars(mass.players["speaker-id"])
+
+        mass.send_command.side_effect = detach
+        with pytest.raises(ActionError, match="action_failed"):
+            await async_execute_action(core, dashboard, request)
+        call.assert_not_awaited()
+
+
+async def test_music_assistant_external_volume_redirect_disables_only_volume(
+    core, music
+):
+    dashboard, mass = music
+    request = {"target": "speaker", "action": "volume_set", "value": 0.2}
+    mass.send_command.return_value["volume_control"] = "external"
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        with pytest.raises(ActionError, match="action_failed"):
+            await async_execute_action(core, dashboard, request)
+        mass.players["speaker-id"].volume_control = "external"
+        state = state_snapshot(core, dashboard)["players"]["speaker"]
+        assert state["actions"] == ["play", "play_favorite"]
+        assert state["volume"] is None
+        with pytest.raises(ActionError, match="action_unsupported"):
+            await async_execute_action(core, dashboard, request)
+        call.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {"mass_player_type": "group"},
+        {"group_members": [_PLAYER, "media_player.other"]},
+        {"group_members": None},
+        {"active_queue": "other"},
+    ],
+)
+async def test_music_assistant_rechecks_ha_route_after_verification(
+    core, music, attributes
+):
+    dashboard, mass = music
+
+    def regroup(*args, **kwargs):
+        state = core.states.get(_PLAYER)
+        core.states.async_set(_PLAYER, state.state, {**state.attributes, **attributes})
+        return vars(mass.players["speaker-id"])
+
+    mass.send_command.side_effect = regroup
+    with patch.object(type(core.services), "async_call", autospec=True) as call:
+        with pytest.raises(ActionError, match="target_unavailable"):
+            await async_execute_action(
+                core, dashboard, {"target": "speaker", "action": "play"}
+            )
+        call.assert_not_awaited()
+    state = state_snapshot(core, dashboard)["players"]["speaker"]
+    assert not state["actions"] and state["title"] is None

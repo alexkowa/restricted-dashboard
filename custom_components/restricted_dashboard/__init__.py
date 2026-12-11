@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from homeassistant.components import panel_custom
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant, callback
@@ -11,15 +12,24 @@ from .auth import CredentialStore
 from .config import CONFIG_SCHEMA as CONFIG_SCHEMA
 from .config import parse_config
 from .const import DOMAIN, SHELL_PATH
+from .editor import DashboardEditor
 from .views import (
     DashboardAdminView,
+    DashboardEditorView,
     DashboardMutationView,
     DashboardShellView,
     DashboardStateView,
 )
 
 _FRONTEND = Path(__file__).parent / "frontend"
-_ASSETS = ("app.js", "style.css", "locales/en.json", "locales/de.json")
+_ASSETS = (
+    "app.js",
+    "style.css",
+    "editor.js",
+    "editor.css",
+    "locales/en.json",
+    "locales/de.json",
+)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -29,6 +39,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     settings = parse_config(config[DOMAIN])
     credentials = CredentialStore()
+    editor = DashboardEditor(hass, settings, credentials)
+    await editor.async_load()
     html = await hass.async_add_executor_job((_FRONTEND / "index.html").read_bytes)
     await hass.http.async_register_static_paths(
         [
@@ -45,6 +57,17 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         DashboardAdminView,
     ):
         hass.http.register_view(view(hass, settings, credentials, html))
+
+    hass.http.register_view(DashboardEditorView(editor))
+    await panel_custom.async_register_panel(
+        hass,
+        frontend_url_path="restricted-dashboard-admin",
+        webcomponent_name="restricted-dashboard-editor",
+        sidebar_title="Restricted Dashboard",
+        sidebar_icon="mdi:tablet-dashboard",
+        module_url=f"{SHELL_PATH}/assets/editor.js",
+        require_admin=True,
+    )
 
     @callback
     def close_credentials(_event: Event) -> None:
