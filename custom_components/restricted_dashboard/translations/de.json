@@ -22,7 +22,7 @@
         },
         "data_description": {
           "allowed_networks": "Ein IPv4- oder IPv6-Adressbereich im CIDR-Format pro Zeile, zum Beispiel 192.168.50.0/24.",
-          "allowed_origins": "Eine direkte Home Assistant-Adresse pro Zeile, zum Beispiel https://ha.example.net:8123."
+          "allowed_origins": "Eine direkte Home Assistant-Adresse pro Zeile eingeben. Schema und gegebenenfalls den vom Standard abweichenden Port angeben."
         }
       },
       "user": {
@@ -34,7 +34,7 @@
         },
         "data_description": {
           "allowed_networks": "Ein IPv4- oder IPv6-Adressbereich im CIDR-Format pro Zeile, zum Beispiel 192.168.50.0/24.",
-          "allowed_origins": "Eine direkte Home Assistant-Adresse pro Zeile, zum Beispiel https://ha.example.net:8123."
+          "allowed_origins": "Eine direkte Home Assistant-Adresse pro Zeile eingeben. Schema und gegebenenfalls den vom Standard abweichenden Port angeben."
         }
       }
     }

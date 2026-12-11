@@ -22,7 +22,7 @@
         },
         "data_description": {
           "allowed_networks": "One IPv4 or IPv6 CIDR per line, such as 192.168.50.0/24.",
-          "allowed_origins": "One direct Home Assistant origin per line, such as https://ha.example.net:8123."
+          "allowed_origins": "Enter one direct Home Assistant origin per line. Include the scheme and any non-default port."
         }
       },
       "user": {
@@ -34,7 +34,7 @@
         },
         "data_description": {
           "allowed_networks": "One IPv4 or IPv6 CIDR per line, such as 192.168.50.0/24.",
-          "allowed_origins": "One direct Home Assistant origin per line, such as https://ha.example.net:8123."
+          "allowed_origins": "Enter one direct Home Assistant origin per line. Include the scheme and any non-default port."
         }
       }
     }
