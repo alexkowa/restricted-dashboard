@@ -78,6 +78,7 @@
   await dropdown("Light").nth(1).selectOption("light.bedside");
   await button("+ Sonos").click();
   await dropdown("Sonos").selectOption("media_player.sonos");
+  await field("Show Sonos Card").check();
   await field("Volume").check();
   await field("Maximum volume (%)").fill("27");
   await button("+ Music Assistant").click();
@@ -101,6 +102,7 @@
   await button("Save dashboard").click();
   await button("Pair device").waitFor();
   const saved = writes[0].dashboard;
+  check(saved.players.sonos.sonos_card === true, "Sonos Card opt-in was not saved");
   check(saved.players.sonos.max_volume === 0.27 && saved.players.room.provider === "music_assistant", "Incorrect player setup");
   check(saved.players.room.favorites.library.media_content_id === "123" && saved.players.room.actions.includes("play_favorite"), "Favorite not authorized");
   check(saved.spotify.username === "child" && saved.spotify.player === "room" && saved.spotify.presets.morning && saved.players.room.actions.includes("play_spotify"), "Incorrect Spotify mapping");
@@ -114,6 +116,7 @@
   check(!await page.getByText("ABCD12345678").count(), "Old code remained visible");
   await page.setViewportSize({width:375,height:812});
   await button("Edit").click();
+  check(await field("Show Sonos Card").isChecked(), "Sonos Card opt-in failed to reload");
   check(await dropdown("Default Spotify account").inputValue() === "child", "Default account failed to reload");
   check(await page.locator("main b").count() === 0, "Injected entity label HTML");
   check(await page.locator("main").evaluate(node => node.scrollWidth <= node.clientWidth), "Horizontal scrolling on mobile");

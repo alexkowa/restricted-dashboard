@@ -245,5 +245,26 @@ button[type="submit"] { margin-top: .25rem; }
 }
 .music-result + .music-result { border-top: 1px solid var(--edge); }
 .music-result .track-artist { font-size: .875rem; }
-.music-result-play { min-height: 2.75rem; background: var(--surface); }
+.music-result-actions { display: flex; align-items: center; gap: .35rem; }
+.music-result-play, .music-result-add { min-height: 2.75rem; background: var(--surface); }
+.music-result-add { min-width: 2.75rem; padding-inline: .5rem; font-size: 1.15rem; }
+.music-queue-tools { display: flex; justify-content: flex-end; }
+.music-queue-item { display: block; }
+.music-queue-current { background: var(--accent-soft); }
+.music-queue-current:first-child { border-radius: .7rem .7rem 0 0; }
+.music-queue-current:last-child { border-radius: 0 0 .7rem .7rem; }
+.music-queue-current:only-child { border-radius: .7rem; }
+.music-current { color: #164531; font-weight: 650; font-size: .825rem; }
 .music-more { justify-self: center; }
+
+.sonos-card-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  color-scheme: light;
+}
+
+.sonos-fallback {
+  display: grid;
+  gap: var(--gap, .75rem);
+}

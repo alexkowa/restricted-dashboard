@@ -37,6 +37,9 @@ def _serialize(dashboard: Dashboard) -> dict:
     for group in ("lights", "players", "covers"):
         for target in raw[group].values():
             target["actions"] = list(target["actions"])
+    for player in raw["players"].values():
+        if not player["sonos_card"]:
+            del player["sonos_card"]
     return raw
 
 

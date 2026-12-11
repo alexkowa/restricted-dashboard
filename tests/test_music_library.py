@@ -23,6 +23,7 @@ _OTHER = "spotify--different-account"
 _PROFILE_ID = "scope-1"
 _SEARCH = {"operation": "search", "query": "AC/DC"}
 _SPOTIFY_PLAYLISTS = {"operation": "favorites", "media_type": "playlist"}
+_QUEUE = {"operation": "queue"}
 
 
 def _item(kind="track", provider=_SPOTIFY, item_id="A" * 22, title="Test title"):
@@ -42,6 +43,16 @@ def _item(kind="track", provider=_SPOTIFY, item_id="A" * 22, title="Test title")
         artists=[SimpleNamespace(name="Test artist")],
         uri="http://test.invalid/private/path",
         token="secret",
+    )
+
+
+def _queue_row(item, row_id="current-internal-id", queue_id=_QUEUE_ID):
+    return SimpleNamespace(
+        queue_id=queue_id,
+        queue_item_id=row_id,
+        available=True,
+        media_item=item,
+        streamdetails="https://test.invalid/private-stream",
     )
 
 
@@ -136,7 +147,22 @@ async def site(monkeypatch, tmp_path):
             verify_item_uri=AsyncMock(return_value=True),
         ),
         send_command=AsyncMock(return_value=topology),
-        player_queues=SimpleNamespace(play_media=AsyncMock()),
+        player_queues=SimpleNamespace(
+            play_media=AsyncMock(),
+            get_active_queue=AsyncMock(
+                return_value=SimpleNamespace(
+                    queue_id=_QUEUE_ID, available=True, current_item=_queue_row(_item())
+                )
+            ),
+            get_queue_items=AsyncMock(
+                return_value=[
+                    _queue_row(_item()),
+                    _queue_row(
+                        _item(provider=_OTHER, title="Private track"), "private-id"
+                    ),
+                ]
+            ),
+        ),
     )
     monkeypatch.setattr(
         music_library, "music_assistant_target", lambda *_: (registry, client)
@@ -283,6 +309,12 @@ async def test_profile_requires_one_player_and_one_spotify_account(site, change)
         {**_SPOTIFY_PLAYLISTS, "offset": -1},
         {**_SPOTIFY_PLAYLISTS, "offset": 10_001},
         {"operation": "play", "item": "library://track/42"},
+        {"operation": "enqueue", "item": "library://track/42"},
+        {"operation": "enqueue", "item": "A" * 43, "queue_id": "another-room"},
+        {**_QUEUE, "queue_id": "another-room"},
+        {**_QUEUE, "offset": True},
+        {**_QUEUE, "offset": -1},
+        {**_QUEUE, "offset": 10_001},
     ],
 )
 async def test_request_rejects_raw_ids_links_or_unbounded_inputs(site, payload):
@@ -347,3 +379,112 @@ async def test_feature_rejects_old_server_and_dashboards_without_opt_in(site):
     with pytest.raises(ActionError, match="music_unavailable"):
         await _call(site, _dashboard(), _SEARCH)
     site.client.auth.list_users.assert_not_awaited()
+
+
+async def test_queue_is_observed_as_scoped_user_and_closed_to_playback(site):
+    room = _dashboard()
+    queues = site.client.player_queues
+    foreign = _queue_row(_item(title="Other room"), "other-item-id", "other-room")
+    queues.get_queue_items.return_value.append(foreign)
+    answer = await _call(site, room, _QUEUE)
+    [result] = answer["items"]
+    assert answer.keys() == {"items"}
+    assert result.keys() == {"id", "title", "artist", "type", "current"}
+    assert result["current"] is True
+    assert result["title"] == "Test title"
+    assert result["id"].startswith("q-")
+    rendered = json.dumps(answer)
+    assert all(
+        private not in rendered
+        for private in (
+            "Private track",
+            "Other room",
+            "current-internal-id",
+            "private-stream",
+            "private/path",
+            _QUEUE_ID,
+            _PROFILE_ID,
+        )
+    )
+    queues.get_active_queue.assert_awaited_once_with(_QUEUE_ID, user=_PROFILE_ID)
+    queues.get_queue_items.assert_awaited_once_with(
+        _QUEUE_ID, limit=24, offset=0, user=_PROFILE_ID
+    )
+    site.client.send_command.assert_awaited_once_with(
+        "players/get", player_id=_QUEUE_ID
+    )
+    assert (await _call(site, room, _QUEUE))["items"][0]["id"] == result["id"]
+    assert (await _call(site, room, _QUEUE, session="other-browser"))["items"][0][
+        "id"
+    ] != result["id"]
+    for operation in ("play", "enqueue"):
+        with pytest.raises(ActionError, match="invalid_request"):
+            await _call(site, room, {"operation": operation, "item": result["id"]})
+    queues.play_media.assert_not_awaited()
+
+
+async def test_queue_pagination_is_bounded_even_when_some_rows_are_hidden(site):
+    room = _dashboard()
+    queues = site.client.player_queues
+    queues.get_queue_items.return_value = [
+        _queue_row(_item(), f"track-{i}") for i in range(24)
+    ]
+    queues.get_queue_items.return_value[10] = _queue_row(
+        _item(provider=_OTHER), "hidden-track"
+    )
+    response = await _call(site, room, {**_QUEUE, "offset": 24})
+    assert response["next_offset"] == 48
+    assert len(response["items"]) == 23
+    queues.get_queue_items.assert_awaited_once_with(
+        _QUEUE_ID, limit=24, offset=24, user=_PROFILE_ID
+    )
+    assert "next_offset" not in await _call(site, room, {**_QUEUE, "offset": 10_000})
+
+
+async def test_queue_fails_closed_for_other_active_queue_and_grouping(site):
+    room = _dashboard()
+    queues = site.client.player_queues
+    active = queues.get_active_queue.return_value
+    active.queue_id = "other-room"
+    with pytest.raises(ActionError, match="music_unavailable"):
+        await _call(site, room, _QUEUE)
+    queues.get_queue_items.assert_not_awaited()
+    active.queue_id = _QUEUE_ID
+    site.topology["synced_to"] = "other-room"
+    with pytest.raises(ActionError, match="music_unavailable"):
+        await _call(site, room, _QUEUE)
+
+    site.topology["synced_to"] = None
+    queues.get_active_queue.return_value = None
+    queues.get_queue_items.reset_mock()
+    assert await _call(site, room, _QUEUE) == {"items": []}
+    queues.get_queue_items.assert_not_awaited()
+
+
+async def test_queue_checks_revoked_provider_access_after_read(site):
+    async def get_items(*_, **__):
+        site.profile.provider_filter.clear()
+        return [_queue_row(_item())]
+
+    site.client.player_queues.get_queue_items.side_effect = get_items
+    with pytest.raises(ActionError, match="music_unavailable"):
+        await _call(site, _dashboard(), _QUEUE)
+
+
+async def test_enqueue_uses_same_ticket_scope_and_exact_queue_as_play(site):
+    room = _dashboard()
+    search = await _call(site, room, _SEARCH)
+    payload = {"operation": "enqueue", "item": search["items"][0]["id"]}
+    with pytest.raises(ActionError, match="music_item_expired"):
+        await _call(site, room, payload, session="other-browser")
+    assert await _call(site, room, payload) == {}
+    uri = f"{_SPOTIFY}://track/" + "A" * 22
+    site.client.music.verify_item_uri.assert_awaited_once_with(
+        uri=uri, user=_PROFILE_ID
+    )
+    site.client.send_command.assert_awaited_once_with(
+        "players/get", player_id=_QUEUE_ID
+    )
+    site.client.player_queues.play_media.assert_awaited_once_with(
+        _QUEUE_ID, media=uri, option="add", user=_PROFILE_ID
+    )

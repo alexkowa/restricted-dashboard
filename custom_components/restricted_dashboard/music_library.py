@@ -10,7 +10,7 @@ from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 
 from homeassistant.components.media_player.const import MediaPlayerEntityFeature
 from homeassistant.const import (
@@ -202,22 +202,25 @@ def _search_query(query: object) -> str | None:
 def _parse(payload: object) -> tuple[str, str, int]:
     if not isinstance(payload, dict):
         raise ActionError(400, "invalid_request")
+    offset = payload.get("offset", 0)
+    valid_offset = type(offset) is int and 0 <= offset <= _MAX_OFFSET
     match payload:
         case {"operation": "search", "query": query} if len(payload) == 2:
             if cleaned := _search_query(query):
                 return "search", cleaned, 0
         case {"operation": "favorites", "media_type": media_type}:
-            offset = payload.get("offset", 0)
             if (
                 payload.keys() <= {"operation", "media_type", "offset"}
                 and media_type in _TYPES
-                and type(offset) is int
-                and 0 <= offset <= _MAX_OFFSET
+                and valid_offset
             ):
                 return "favorites", media_type, offset
-        case {"operation": "play", "item": str(token)} if len(payload) == 2:
-            if _RESULT_ID.fullmatch(token):
-                return "play", token, 0
+        case {"operation": "queue"} if payload.keys() <= {"operation", "offset"}:
+            if valid_offset:
+                return "queue", "", offset
+        case {"operation": "play" | "enqueue" as operation, "item": str(token)}:
+            if len(payload) == 2 and _RESULT_ID.fullmatch(token):
+                return operation, token, 0
     raise ActionError(400, "invalid_request")
 
 
@@ -254,6 +257,26 @@ def _media_uri(
     return None
 
 
+def _media_metadata(item: Any, kind: str) -> dict[str, str] | None:
+    if not (title := _safe_text(item.name, 160)):
+        return None
+    metadata = {"title": title, "type": kind}
+    if artist := ", ".join(
+        name
+        for entry in getattr(item, "artists", ())[:3]
+        if (name := _safe_text(entry.name, 60))
+    ):
+        metadata["artist"] = artist
+    return metadata
+
+
+def _next_offset(page_length: int, offset: int) -> int | None:
+    next_page = offset + _PAGE_SIZE
+    if page_length >= _PAGE_SIZE and next_page <= _MAX_OFFSET:
+        return next_page
+    return None
+
+
 async def _async_list(
     target: _Target, operation: str, value: str, offset: int, *, spotify: bool
 ) -> tuple[Iterable[tuple[str, Any]], int | None]:
@@ -284,10 +307,9 @@ async def _async_list(
         provider=list(profile.sources),
         user=profile.user_id,
     )
-    next_offset = offset + _PAGE_SIZE
     return (
         ((value, item) for item in page[:_PAGE_SIZE]),
-        next_offset if len(page) >= _PAGE_SIZE and next_offset <= _MAX_OFFSET else None,
+        _next_offset(len(page), offset),
     )
 
 
@@ -303,8 +325,12 @@ class MusicLibrary:
         """Drop all playback references when Core unloads the integration."""
         self._tickets.clear()
 
-    def _issue(
-        self, dashboard: Dashboard, session: str | bytes, target: _Target, uri: str
+    def _token(
+        self,
+        dashboard: Dashboard,
+        session: str | bytes,
+        target: _Target,
+        reference: str,
     ) -> str:
         # Keep IDs stable for a result within this dashboard and browser scope
         # so the browser can deduplicate across paginated lists.
@@ -316,11 +342,16 @@ class MusicLibrary:
                 target.registry.unique_id,
                 target.profile.user_id,
                 target.profile.sources,
-                uri,
+                reference,
             ]
         ).encode()
         digest = hmac.digest(self._key, key, "sha256")
-        token = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+        return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+    def _issue(
+        self, dashboard: Dashboard, session: str | bytes, target: _Target, uri: str
+    ) -> str:
+        token = self._token(dashboard, session, target, uri)
         now = self._clock()
         while self._tickets and next(iter(self._tickets.values())).deadline <= now:
             self._tickets.popitem(last=False)
@@ -358,24 +389,83 @@ class MusicLibrary:
         seen = set()
         for kind, item in candidates:
             uri = _media_uri(item, kind, target.profile.sources, spotify=spotify)
-            title = _safe_text(item.name, 160)
-            if uri is None or not title or uri in seen:
+            if (
+                uri is None
+                or uri in seen
+                or (metadata := _media_metadata(item, kind)) is None
+            ):
                 continue
             seen.add(uri)
-            result = {
-                "id": self._issue(dashboard, session, target, uri),
-                "title": title,
-                "type": kind,
-            }
-            artist = ", ".join(
-                name
-                for entry in getattr(item, "artists", ())[:3]
-                if (name := _safe_text(entry.name, 60))
+            items.append(
+                {"id": self._issue(dashboard, session, target, uri), **metadata}
             )
-            if artist:
-                result["artist"] = artist
-            items.append(result)
         return items
+
+    async def _async_queue(
+        self,
+        hass: HomeAssistant,
+        dashboard: Dashboard,
+        session: str | bytes,
+        player: Player,
+        target: _Target,
+        offset: int,
+        *,
+        authorize: Callable[[], bool],
+    ) -> dict[str, Any]:
+        settings = dashboard.music_library
+        assert settings is not None
+        queue_id = target.registry.unique_id
+        queues = target.client.player_queues
+        queue = await queues.get_active_queue(queue_id, user=target.profile.user_id)
+        if not authorize():
+            raise ActionError(401, "pairing_required")
+        if queue is not None and (
+            queue.queue_id != queue_id or queue.available is not True
+        ):
+            raise ActionError(503, "music_unavailable")
+        page = (
+            await queues.get_queue_items(
+                queue_id, limit=_PAGE_SIZE, offset=offset, user=target.profile.user_id
+            )
+            if queue is not None
+            else []
+        )
+        fresh = await _async_target(
+            hass, player, settings.username, spotify=settings.spotify
+        )
+        if not fresh.matches(target):
+            raise ActionError(503, "music_unavailable")
+        await _async_confirm_target(hass, player, target, authorize)
+
+        # Queue rows can come from sources outside this Music Assistant profile.
+        # Apply the same source filter as search, without allocating play tickets.
+        current_id = (
+            queue.current_item.queue_item_id if queue and queue.current_item else None
+        )
+        items = []
+        for row in page[:_PAGE_SIZE]:
+            item = row.media_item
+            if row.queue_id != queue_id or row.available is not True or item is None:
+                continue
+            kind = item.media_type
+            if (
+                kind not in _TYPES
+                or not _media_uri(
+                    item, kind, fresh.profile.sources, spotify=settings.spotify
+                )
+                or (metadata := _media_metadata(item, kind)) is None
+            ):
+                continue
+            # The prefix separates display IDs from playable search result IDs.
+            row_id = "q-" + self._token(dashboard, session, fresh, row.queue_item_id)
+            entry: dict[str, str | bool] = {"id": row_id, **metadata}
+            if row.queue_item_id == current_id:
+                entry["current"] = True
+            items.append(entry)
+        response: dict[str, Any] = {"items": items}
+        if (next_offset := _next_offset(len(page), offset)) is not None:
+            response["next_offset"] = next_offset
+        return response
 
     async def async_request(
         self,
@@ -386,7 +476,7 @@ class MusicLibrary:
         session: str | bytes,
         authorize: Callable[[], bool],
     ) -> dict[str, Any]:
-        """Run an allowlisted search, listing or playback request as one MA user."""
+        """Run an allowlisted search, listing or queue request as one MA user."""
         settings = dashboard.music_library
         if settings is None:
             raise ActionError(403, "action_forbidden")
@@ -395,7 +485,9 @@ class MusicLibrary:
         if not authorize():
             raise ActionError(401, "pairing_required")
         ticket = (
-            self._lookup(dashboard, session, value) if operation == "play" else None
+            self._lookup(dashboard, session, value)
+            if operation in ("play", "enqueue")
+            else None
         )
         try:
             async with asyncio.timeout(_TIMEOUT):
@@ -409,8 +501,25 @@ class MusicLibrary:
                         raise ActionError(409, "music_item_expired")
                     if not authorize():
                         raise ActionError(401, "pairing_required")
-                    await _async_play(hass, player, target, ticket.uri, authorize)
+                    await _async_play(
+                        hass,
+                        player,
+                        target,
+                        ticket.uri,
+                        authorize,
+                        option="add" if operation == "enqueue" else "play",
+                    )
                     return {}
+                if operation == "queue":
+                    return await self._async_queue(
+                        hass,
+                        dashboard,
+                        session,
+                        player,
+                        target,
+                        offset,
+                        authorize=authorize,
+                    )
                 items, next_offset = await _async_list(
                     target, operation, value, offset, spotify=settings.spotify
                 )
@@ -435,20 +544,16 @@ class MusicLibrary:
             raise ActionError(503, "music_unavailable") from err
 
 
-async def _async_play(
+async def _async_confirm_target(
     hass: HomeAssistant,
     player: Player,
     target: _Target,
-    uri: str,
     authorize: Callable[[], bool],
 ) -> None:
-    mass = target.client
-    player_id = target.registry.unique_id
-    user = target.profile.user_id
-    if await mass.music.verify_item_uri(uri=uri, user=user) is not True:
-        raise ActionError(409, "music_item_expired")
     if not authorize():
         raise ActionError(401, "pairing_required")
+    mass = target.client
+    player_id = target.registry.unique_id
     topology = await mass.send_command("players/get", player_id=player_id)
     current = music_assistant_target(hass, player.entity_id)
     if (
@@ -462,6 +567,24 @@ async def _async_play(
         raise ActionError(503, "music_unavailable")
     if not authorize():
         raise ActionError(401, "pairing_required")
+
+
+async def _async_play(
+    hass: HomeAssistant,
+    player: Player,
+    target: _Target,
+    uri: str,
+    authorize: Callable[[], bool],
+    *,
+    option: Literal["play", "add"],
+) -> None:
+    mass = target.client
+    user = target.profile.user_id
+    if await mass.music.verify_item_uri(uri=uri, user=user) is not True:
+        raise ActionError(409, "music_item_expired")
+    await _async_confirm_target(hass, player, target, authorize)
     # Send the verified URI to the selected queue directly. HA's higher-level
     # media action can fall back to a name search if exact lookup fails.
-    await mass.player_queues.play_media(player_id, media=uri, option="play", user=user)
+    await mass.player_queues.play_media(
+        target.registry.unique_id, media=uri, option=option, user=user
+    )

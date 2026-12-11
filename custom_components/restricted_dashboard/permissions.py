@@ -225,6 +225,8 @@ def _target_state(hass: HomeAssistant, target: Target) -> dict[str, Any]:
         result.update(_cover_state(state))
     elif isinstance(target, Player):
         result.update(_player_state(target, state, solo))
+        if target.sonos_card:
+            result["sonos_card"] = True
         if (
             target.provider == "music_assistant"
             and "volume_set" not in result["actions"]

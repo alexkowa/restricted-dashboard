@@ -83,6 +83,7 @@ function show(next) {
   pageTitle.textContent = next === "ready" ? session.title : message("pageTitle");
   document.title = pageTitle.textContent;
   if (next !== "ready") {
+    for (const control of cards) control.destroy?.();
     screenElements.ready.replaceChildren();
     cards.length = 0;
     layout = undefined;
@@ -395,8 +396,11 @@ function musicBrowser(config) {
   const favorites = textElement("button", message(config.spotify ? "spotifyFavorites" : "musicFavorites"));
   favorites.type = "button";
   favorites.setAttribute("aria-controls", "music-favorites-form");
+  const queue = textElement("button", message("musicQueue"));
+  queue.type = "button";
+  queue.setAttribute("aria-controls", "music-queue-tools");
   const modes = textElement("div", "", "music-modes");
-  modes.append(search, favorites);
+  modes.append(search, favorites, queue);
 
   const searchForm = textElement("form", "", "music-form");
   searchForm.id = "music-search-form";
@@ -428,6 +432,12 @@ function musicBrowser(config) {
   reload.type = "submit";
   filters.append(typeLabel, type, reload);
 
+  const queueTools = textElement("div", "", "music-queue-tools");
+  queueTools.id = "music-queue-tools";
+  const refreshQueue = textElement("button", message("musicReload"), "secondary");
+  refreshQueue.type = "button";
+  queueTools.append(refreshQueue);
+
   const unavailable = textElement("p", message("musicUnavailable"), "muted");
   const status = textElement("p", "", "music-feedback");
   status.setAttribute("role", "status");
@@ -438,13 +448,13 @@ function musicBrowser(config) {
   const more = textElement("button", message("musicMore"), "secondary music-more");
   more.type = "button";
   more.hidden = true;
-  element.append(heading, modes, searchForm, filters, unavailable, status, results, more);
+  element.append(heading, modes, searchForm, filters, queueTools, unavailable, status, results, more);
 
   let mode = "search";
   let requestVersion = 0;
   let previousProof;
   let available = false;
-  let playing = false;
+  let submitting = false;
   let pending;
   let selected;
   let nextOffset;
@@ -457,16 +467,19 @@ function musicBrowser(config) {
   function updateControls() {
     search.setAttribute("aria-pressed", String(mode === "search"));
     favorites.setAttribute("aria-pressed", String(mode === "favorites"));
+    queue.setAttribute("aria-pressed", String(mode === "queue"));
     searchForm.hidden = mode !== "search";
     filters.hidden = mode !== "favorites";
+    queueTools.hidden = mode !== "queue";
     unavailable.hidden = available;
-    more.hidden = !available || mode !== "favorites" || nextOffset === undefined;
-    more.disabled = !available || playing || pending !== undefined;
-    for (const control of [search, favorites, query, submit, type, reload]) {
-      control.disabled = !available || playing;
+    results.setAttribute("aria-label", message(mode === "queue" ? "musicQueue" : "musicResults"));
+    more.hidden = !available || mode === "search" || nextOffset === undefined;
+    more.disabled = !available || submitting || pending !== undefined;
+    for (const control of [search, favorites, queue, query, submit, type, reload, refreshQueue]) {
+      control.disabled = !available || submitting;
     }
     for (const button of results.querySelectorAll("button")) {
-      button.disabled = !available || playing || pending !== undefined;
+      button.disabled = !available || submitting || pending !== undefined;
     }
   }
 
@@ -476,7 +489,7 @@ function musicBrowser(config) {
     selected = undefined;
     nextOffset = undefined;
     shown.clear();
-    playing = false;
+    submitting = false;
     results.replaceChildren();
     results.hidden = true;
     setStatus();
@@ -497,16 +510,39 @@ function musicBrowser(config) {
         textElement("p", item.title, "track-title"),
         textElement("p", item.artist ? kind + " · " + item.artist : kind, "track-artist"),
       );
-      const button = textElement("button", message("play"), "music-result-play");
-      button.type = "button";
-      button.setAttribute("aria-label", message("playPreset").replace("{title}", () => item.title));
-      button.addEventListener("click", () => void play(item));
-      row.append(details, button);
+      row.append(details);
+      if (mode === "queue") {
+        row.classList.add("music-queue-item");
+        if (item.current === true) {
+          row.classList.add("music-queue-current");
+          row.setAttribute("aria-current", "true");
+          details.prepend(textElement("p", message("musicCurrent"), "music-current"));
+        }
+      } else {
+        const actions = textElement("div", "", "music-result-actions");
+        const play = textElement("button", message("play"), "music-result-play");
+        play.type = "button";
+        play.setAttribute("aria-label", message("playPreset").replace("{title}", () => item.title));
+        play.addEventListener("click", () => void submitItem("play", item));
+        const add = textElement("button", "+", "music-result-add");
+        add.type = "button";
+        add.title = message("musicAdd");
+        add.setAttribute("aria-label", message("musicAddItem").replace("{title}", () => item.title));
+        add.addEventListener("click", () => void submitItem("enqueue", item));
+        actions.append(play, add);
+        row.append(actions);
+      }
       rows.push(row);
     }
     results.append(...rows);
     results.hidden = shown.size === 0;
-    setStatus(shown.size ? undefined : nextOffset === undefined ? "musicEmpty" : "musicEmptyPage");
+    if (shown.size) {
+      setStatus();
+    } else if (nextOffset !== undefined) {
+      setStatus("musicEmptyPage");
+    } else {
+      setStatus(mode === "queue" ? "musicEmptyQueue" : "musicEmpty");
+    }
     updateControls();
   }
 
@@ -519,7 +555,7 @@ function musicBrowser(config) {
   }
 
   async function loadItems(body, append = false) {
-    if (!canUseLibrary() || playing) {
+    if (!canUseLibrary() || submitting) {
       return;
     }
     const key = JSON.stringify(body);
@@ -539,7 +575,8 @@ function musicBrowser(config) {
       const response = await request("music", { body, token: session.csrf_token });
       if (isCurrent(generation, version)) {
         const offset = response.next_offset;
-        nextOffset = body.operation === "favorites" && Number.isSafeInteger(offset) && offset > (body.offset ?? 0)
+        const paged = body.operation === "favorites" || body.operation === "queue";
+        nextOffset = paged && Number.isSafeInteger(offset) && offset > (body.offset ?? 0)
           ? offset : undefined;
         drawItems(Array.isArray(response.items) ? response.items : []);
       }
@@ -558,22 +595,23 @@ function musicBrowser(config) {
     }
   }
 
-  async function play(item) {
-    if (!canUseLibrary() || playing || pending !== undefined) {
+  async function submitItem(operation, item) {
+    if (!canUseLibrary() || submitting || pending !== undefined) {
       return;
     }
     const generation = sessionGeneration;
     const version = requestVersion;
-    playing = true;
+    submitting = true;
     updateControls();
-    setStatus("musicStarting", item.title);
+    const enqueue = operation === "enqueue";
+    setStatus(enqueue ? "musicAdding" : "musicStarting", item.title);
     try {
       await request("music", {
-        body: { operation: "play", item: item.id },
+        body: { operation, item: item.id },
         token: session.csrf_token,
       });
       if (isCurrent(generation, version)) {
-        setStatus("musicStarted", item.title);
+        setStatus(enqueue ? "musicAdded" : "musicStarted", item.title);
       }
     } catch (error) {
       if (isCurrent(generation, version)) {
@@ -581,7 +619,7 @@ function musicBrowser(config) {
       }
     } finally {
       if (isCurrent(generation, version)) {
-        playing = false;
+        submitting = false;
         updateControls();
         await refresh();
       }
@@ -592,28 +630,30 @@ function musicBrowser(config) {
     void loadItems({ operation: "favorites", media_type: type.value });
   }
 
-  search.addEventListener("click", () => {
-    if (mode === "search" || playing) {
+  function switchMode(next) {
+    if (submitting) {
       return;
     }
-    mode = "search";
-    clearResults();
-    updateControls();
-    query.focus();
-  });
-  favorites.addEventListener("click", () => {
-    if (playing) {
-      return;
-    }
-    if (mode !== "favorites") {
-      mode = "favorites";
+    if (mode !== next) {
+      mode = next;
       clearResults();
       updateControls();
     }
-    if (selected === undefined) {
-      showFavorites();
+    if (mode === "search") {
+      query.focus();
+    } else if (selected === undefined) {
+      if (mode === "favorites") {
+        showFavorites();
+      } else {
+        void loadItems({ operation: "queue" });
+      }
     }
-  });
+  }
+
+  search.addEventListener("click", () => switchMode("search"));
+  favorites.addEventListener("click", () => switchMode("favorites"));
+  queue.addEventListener("click", () => switchMode("queue"));
+  refreshQueue.addEventListener("click", () => void loadItems({ operation: "queue" }));
   searchForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = query.value.trim();
@@ -629,8 +669,8 @@ function musicBrowser(config) {
   });
   type.addEventListener("change", showFavorites);
   more.addEventListener("click", () => {
-    if (pending === undefined && nextOffset !== undefined) {
-      void loadItems({ operation: "favorites", media_type: type.value, offset: nextOffset }, true);
+    if (selected && pending === undefined && nextOffset !== undefined) {
+      void loadItems({ ...selected, offset: nextOffset }, true);
     }
   });
 
@@ -644,6 +684,84 @@ function musicBrowser(config) {
       available = nextAvailable;
       previousProof = session?.csrf_token;
       updateControls();
+    },
+  };
+}
+
+function sonosCard(alias, name, fallback) {
+  const frame = document.createElement("iframe");
+  frame.className = "sonos-card-frame";
+  frame.title = "Sonos Card · " + name;
+  frame.src = assets + "sonos-frame.html";
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.height = "350";
+  frame.hidden = true;
+
+  const transport = ["play", "pause", "stop", "previous_track", "next_track", "volume_set"];
+  let device;
+  let ready = false;
+  let previousState;
+  let sending = false;
+
+  function sendState() {
+    if (!device || !frame.contentWindow || !ready) return;
+    const state = {
+      provider: "sonos",
+      available: device.available,
+      actions: device.actions.filter(action => transport.includes(action)),
+      playback_state: device.playback_state,
+      title: device.title,
+      artist: device.artist,
+      volume: device.volume,
+      max_volume: device.max_volume,
+    };
+    const next = JSON.stringify(state);
+    if (previousState === next) return;
+    previousState = next;
+    frame.contentWindow.postMessage({ type: "rd-sonos-state", name, language, state }, "*");
+  }
+
+  window.addEventListener("message", receive);
+  function receive(event) {
+    // The sandbox uses an opaque origin. Match the exact child window and
+    // validate requests against the current guest snapshot and server policy.
+    if (!frame.isConnected || event.source !== frame.contentWindow || event.origin !== "null") return;
+    const message = event.data;
+    if (!message || typeof message !== "object") return;
+    if (message.type === "rd-sonos-ready") {
+      ready = true;
+      frame.hidden = false;
+      fallback.hidden = true;
+      previousState = undefined;
+      sendState();
+    } else if (message.type === "rd-sonos-failed") {
+      ready = false;
+      frame.hidden = true;
+      fallback.hidden = false;
+    } else if (message.type === "rd-sonos-action") {
+      if (!ready || !session || signingOut || sending || !device?.available ||
+          !transport.includes(message.action) || !device.actions.includes(message.action)) return;
+      if (message.action === "volume_set") {
+        if (!Number.isFinite(message.value) || message.value < 0 || message.value > device.max_volume) return;
+      } else if (message.value !== undefined) {
+        return;
+      }
+      sending = true;
+      void sendAction(alias, message.action, message.value).finally(() => { sending = false; });
+    }
+    if (ready && ["rd-sonos-ready", "rd-sonos-size"].includes(message.type) && Number.isFinite(message.height)) {
+      frame.height = String(Math.max(100, Math.min(800, Math.ceil(message.height))));
+    }
+  }
+
+  return {
+    frame,
+    update(next) {
+      device = next;
+      sendState();
+    },
+    destroy() {
+      window.removeEventListener("message", receive);
     },
   };
 }
@@ -699,6 +817,24 @@ function card(group, alias, config, libraryConfig) {
     element.append(level.element);
   }
 
+  let enhanced = undefined;
+  if (group === "players" && config.provider === "sonos" && config.sonos_card === true) {
+    const fallback = textElement("div", "", "sonos-fallback");
+    for (const part of [track, controls, level?.element]) {
+      if (part?.parentNode === element) fallback.append(part);
+    }
+    enhanced = sonosCard(alias, name, fallback);
+    element.append(enhanced.frame, fallback);
+
+    // The upstream transport uses one button for Pause or Stop, and a
+    // slider cannot represent the dashboard's intentional mute-only limit.
+    const extra = textElement("div", "", "controls");
+    if (buttons.has("stop") && buttons.has("pause")) extra.append(buttons.get("stop").element);
+    if (muteOnly && buttons.has("volume_set")) extra.append(buttons.get("volume_set").element);
+    if (extra.childElementCount) element.append(extra);
+    if (!controls.childElementCount) controls.remove();
+  }
+
   const choiceButtons = [];
   for (const { field, action, label } of mediaChoices) {
     const choices = Object.entries(config[field] ?? {});
@@ -729,8 +865,10 @@ function card(group, alias, config, libraryConfig) {
     element,
     group,
     alias,
+    destroy: enhanced?.destroy,
     update(device, libraryState) {
       library?.update(libraryState);
+      enhanced?.update(device);
       let state = device.available ? "available" : "unavailable";
       if (device.available && group === "lights") {
         state = device.on ? "lightOn" : "lightOff";
@@ -775,13 +913,14 @@ function render(snapshot) {
     groups.map((group) => Object.entries(snapshot[group] ?? {}).map(
       ([alias, device]) => [
         alias, device.configured_actions ?? device.actions, device.provider, device.max_volume,
-        device.favorites, device.spotify_presets,
+        device.favorites, device.spotify_presets, device.sonos_card,
       ],
     )),
   ]);
   if (layout !== nextLayout) {
     layout = nextLayout;
     const content = document.createDocumentFragment();
+    for (const control of cards) control.destroy?.();
     cards.length = 0;
     for (const group of groups) {
       const entries = Object.entries(snapshot[group] ?? {});

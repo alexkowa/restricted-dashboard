@@ -331,7 +331,7 @@ class RestrictedDashboardEditor extends HTMLElement {
       options.append(toggle);
     }
     row.append(options);
-    let volume, favorites;
+    let volume, favorites, sonosCard;
     if (group === "players") {
       volume = input(Math.round(100 * (config.max_volume ?? 0.30)), { type: "number", min: 0, max: 100, step: 1 });
       const limit = el("label", t("Maximum volume (%)", "Maximale Lautstärke (%)"), volume);
@@ -341,6 +341,12 @@ class RestrictedDashboardEditor extends HTMLElement {
       permissions.volume_set.onchange();
       favorites = this.presets(provider, config.favorites);
       row.append(limit, favorites);
+      if (provider === "sonos") {
+        sonosCard = input("", { type: "checkbox", required: false, checked: config.sonos_card === true });
+        const toggle = el("label", sonosCard, t("Show Sonos Card", "Sonos Card anzeigen"));
+        toggle.className = "toggle";
+        row.append(toggle);
+      }
       if (provider === "music_assistant") {
         this.spotify(row, entity, name, spotify);
         this.musicLibrary(row, entity, name, library);
@@ -351,6 +357,7 @@ class RestrictedDashboardEditor extends HTMLElement {
       const target = { entity_id: entity.value, actions };
       if (group === "players") {
         target.provider = provider;
+        if (sonosCard?.checked) target.sonos_card = true;
         target.max_volume = volume.value === "" ? 0.30 : Number(volume.value) / 100;
         target.favorites = favorites.read();
         if (Object.keys(target.favorites).length) actions.push("play_favorite");

@@ -143,6 +143,17 @@
         }
         return json(200, { items: [{ id: "expired-token", title: "Beispielfavorit", type: "track" }] });
       }
+      if (body.operation === "queue") {
+        return json(200, body.offset === 20
+          ? { items: [{ id: "queue-row-2", title: "Späterer Titel", type: "track" }] }
+          : { items: [
+            { id: "queue-row-0", title: "Aktueller Titel", artist: "Beispielband", type: "track", current: true },
+            { id: "queue-row-1", title: libraryTitle, type: "track" },
+          ], next_offset: 20 });
+      }
+      if (body.operation === "enqueue" && body.item !== "opaque-track") {
+        return json(409, { error: "music_item_expired" });
+      }
       return body.item === "expired-token"
         ? json(409, { error: "music_item_expired" })
         : json(200, {});
@@ -265,6 +276,8 @@
   const musicTrack = library.getByRole("button", { name: libraryTitle + " abspielen", exact: true });
   await musicTrack.click();
   await library.getByText(libraryTitle + " wurde gestartet.", { exact: true }).waitFor();
+  await library.getByRole("button", { name: libraryTitle + " zur Warteschlange hinzufügen", exact: true }).click();
+  await library.getByText(libraryTitle + " wurde zur Warteschlange hinzugefügt.", { exact: true }).waitFor();
   check((await search.inputValue()).trim() === "Beispielband", "The search input must survive state refresh.");
   await search.fill("Ohne Treffer");
   await submitSearch.click();
@@ -280,18 +293,31 @@
   check(await library.getByText("Beispielplaylist", { exact: true }).count() === 1,
     "Favorite pagination must append new results and deduplicate prior entries.");
   check(!await loadMore.isVisible(), "Load more should disappear at the end of the library.");
+  await library.getByRole("button", { name: "Warteschlange", exact: true }).click();
+  const queue = library.getByRole("list", { name: "Warteschlange" });
+  await queue.getByText("Läuft gerade", { exact: true }).waitFor();
+  const current = queue.getByRole("listitem").filter({ hasText: "Aktueller Titel" });
+  check(await current.getAttribute("aria-current") === "true", "The active queue item needs a current marker.");
+  await queue.getByText(libraryTitle, { exact: true }).waitFor();
+  check(!await queue.getByRole("button").count(), "Queue rows must remain display-only.");
+  await loadMore.click();
+  await queue.getByText("Späterer Titel", { exact: true }).waitFor();
+  check(await queue.getByRole("listitem").count() === 3, "Queue paging should append rows.");
   check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     "Music results must fit a 360 pixel viewport.");
   equal(libraryRequests, [
     { operation: "search", query: "Frühere Suche" },
     { operation: "search", query: "Beispielband" },
     { operation: "play", item: "opaque-track" },
+    { operation: "enqueue", item: "opaque-track" },
     { operation: "search", query: "Ohne Treffer" },
     { operation: "favorites", media_type: "track" },
     { operation: "play", item: "expired-token" },
     { operation: "favorites", media_type: "playlist" },
     { operation: "favorites", media_type: "playlist", offset: 20 },
     { operation: "play", item: "opaque-playlist-2" },
+    { operation: "queue" },
+    { operation: "queue", offset: 20 },
   ], "Music library requests should contain only the query, type or an opaque item token.");
   const routineSent = waitForAction("bedtime", "run");
   await page.getByRole("button", { name: "Starten · bedtime" }).click();
@@ -326,5 +352,5 @@
   await page.getByRole("heading", { name: "Dieses Gerät verbinden" }).waitFor();
   check(await page.getByText(metadata, { exact: true }).count() === 0, "Signing out must clear private state from the page.");
   check(!await library.count(), "Signing out must clear the music library.");
-  return "Passed pairing, localization, CSP and Origin, safe rendering, mobile controls, shades, music search, playlist and favorites controls, scripts and sign-out.";
+  return "Passed pairing, localization, CSP and Origin, safe rendering, mobile controls, shades, music search, playlist and favorites controls, queue and enqueue, scripts and sign-out.";
 })

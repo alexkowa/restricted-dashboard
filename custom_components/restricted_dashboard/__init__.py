@@ -25,6 +25,8 @@ from .views import (
     DashboardShellView,
     DashboardStateView,
     DashboardView,
+    SonosBundleView,
+    SonosFrameView,
 )
 
 _FRONTEND = Path(__file__).parent / "frontend"
@@ -33,6 +35,7 @@ _ASSETS = (
     "style.css",
     "editor.js",
     "editor.css",
+    "sonos-frame.js",
     "locales/en.json",
     "locales/de.json",
 )
@@ -41,6 +44,8 @@ _GUEST_AND_PAIRING_VIEWS = (
     DashboardStateView,
     DashboardMutationView,
     DashboardAdminView,
+    SonosFrameView,
+    SonosBundleView,
 )
 
 

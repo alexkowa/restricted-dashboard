@@ -1206,3 +1206,57 @@ def test_music_library_requires_approved_output_and_consistent_profile():
     room["players"]["speaker"]["provider"] = "sonos"
     with pytest.raises(validation.Invalid):
         parse_config(config)
+
+
+async def test_guest_sonos_card_uses_public_bundle_and_scoped_state(dashboard_server):
+    server = dashboard_server
+    snapshot = await server.editor_snapshot()
+    room = snapshot["dashboards"]["room"]
+    room["players"]["speaker"] = {
+        "entity_id": "media_player.test_native_sonos",
+        "actions": ["play"],
+        "sonos_card": True,
+    }
+    assert (await server.edit(snapshot, "update", "room", room)).status == 200
+    assert (await server.get("room")).status == 401
+    assert (await server.pair("room")).status == 200
+    state = await (await server.get("room")).json()
+    assert state["players"]["speaker"]["sonos_card"] is True
+    assert "media_player.test_native_sonos" not in str(state)
+
+    shell = await server.client.get("/restricted-dashboard/room")
+    shell_csp = shell.headers["Content-Security-Policy"]
+    assert "frame-src 'self'" in shell_csp
+    assert "frame-ancestors 'none'" in shell_csp
+
+    frame = await server.client.get("/restricted-dashboard/assets/sonos-frame.html")
+    assert frame.status == 200
+    frame_csp = frame.headers["Content-Security-Policy"]
+    assert "sandbox allow-scripts" in frame_csp and "allow-same-origin" not in frame_csp
+    assert "frame-ancestors 'self'" in frame_csp
+    assert frame.headers["X-Frame-Options"] == "SAMEORIGIN"
+    assert "sonos-frame.js" in await frame.text()
+
+    bundle = await server.client.get(
+        "/restricted-dashboard/assets/vendors/custom-sonos-card-10.12.0.js",
+        headers={"Origin": "null"},
+    )
+    assert bundle.status == 200
+    assert bundle.headers["Access-Control-Allow-Origin"] == "*"
+    assert bundle.headers["Cross-Origin-Resource-Policy"] == "cross-origin"
+    assert bundle.content_type == "text/javascript"
+    assert b"sonos-card" in await bundle.read()
+
+
+def test_sonos_card_rejects_non_sonos_player():
+    config = _server_config()
+    config["dashboards"]["room"]["players"] = {
+        "speaker": {
+            "entity_id": "media_player.test_ma",
+            "provider": "music_assistant",
+            "actions": ["play"],
+            "sonos_card": True,
+        }
+    }
+    with pytest.raises(validation.Invalid, match="native Sonos player"):
+        parse_config(config)

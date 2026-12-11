@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable
 from functools import wraps
 from ipaddress import IPv4Address, IPv6Address, ip_address
+from pathlib import Path
 from typing import Any
 
 import probatio as validation
@@ -47,6 +48,22 @@ _SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
 }
+_SHELL_HEADERS = {
+    **_SECURITY_HEADERS,
+    "Content-Security-Policy": _SECURITY_HEADERS["Content-Security-Policy"]
+    + "; frame-src 'self'",
+}
+_FRAME_HEADERS = {
+    **_SECURITY_HEADERS,
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+        "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; "
+        "sandbox allow-scripts"
+    ),
+    "X-Frame-Options": "SAMEORIGIN",
+}
+_FRONTEND = Path(__file__).parent / "frontend"
+_SONOS_BUNDLE = "custom-sonos-card-10.12.0.js"
 _FORWARDING_HEADERS = {"forwarded", "x-real-ip", "via"}
 _JSON_CONTENT_TYPE = re.compile(
     r"application/json(?:;\s*charset=utf-8)?", re.IGNORECASE
@@ -329,7 +346,38 @@ class DashboardShellView(DashboardView):
         if not is_alias(dashboard_id):
             raise RequestError(404, "not_found")
         return web.Response(
-            body=self.html, content_type="text/html", headers=_SECURITY_HEADERS
+            body=self.html, content_type="text/html", headers=_SHELL_HEADERS
+        )
+
+
+class SonosFrameView(DashboardView):
+    """Serve the isolated frame used by the optional Sonos Card."""
+
+    url = f"{SHELL_PATH}/assets/sonos-frame.html"
+    name = "restricted_dashboard:sonos-frame"
+
+    @_safe_errors
+    async def get(self, request: web.Request) -> web.FileResponse:
+        self._boundary(request, check_fetch_site=False)
+        return web.FileResponse(_FRONTEND / "sonos-frame.html", headers=_FRAME_HEADERS)
+
+
+class SonosBundleView(DashboardView):
+    """Serve the pinned public module to the sandbox's opaque origin."""
+
+    url = f"{SHELL_PATH}/assets/vendors/{_SONOS_BUNDLE}"
+    name = "restricted_dashboard:sonos-bundle"
+
+    async def get(self, _request: web.Request) -> web.FileResponse:
+        return web.FileResponse(
+            _FRONTEND / "vendors" / _SONOS_BUNDLE,
+            headers={
+                "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "public, max-age=31536000, immutable",
+                "Content-Type": "text/javascript",
+                "Cross-Origin-Resource-Policy": "cross-origin",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
 

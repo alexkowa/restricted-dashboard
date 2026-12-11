@@ -79,6 +79,7 @@ class Player:
     max_volume: float
     favorites: dict[str, Favorite]
     provider: str = "sonos"
+    sonos_card: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,6 +282,7 @@ _PLAYER_SCHEMA = validation.Schema(
             PLAYER_PROVIDERS
         ),
         validation.Optional("max_volume"): _max_volume,
+        validation.Optional("sonos_card", default=False): bool,
         validation.Optional("favorites", default=dict): validation.Any([], dict),
     }
 )
@@ -317,6 +319,9 @@ _SETTINGS_SCHEMA = validation.Schema(
 def _player(values: dict) -> Player:
     actions = values["actions"]
     provider = values["provider"]
+    sonos_card = values["sonos_card"]
+    if sonos_card and provider != "sonos":
+        raise validation.Invalid("the Sonos Card requires a native Sonos player")
     favorites = _FAVORITE_SCHEMAS[provider](values["favorites"] or {})
     if ("play_favorite" in actions) != bool(favorites):
         raise validation.Invalid(
@@ -337,6 +342,7 @@ def _player(values: dict) -> Player:
             for alias, favorite in favorites.items()
         },
         provider,
+        sonos_card,
     )
 
 

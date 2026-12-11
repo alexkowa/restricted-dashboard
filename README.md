@@ -35,14 +35,14 @@ Saves apply immediately. Changing or deleting a dashboard invalidates its outsta
 
 A dashboard defined in YAML can be edited or deleted from the panel. Its saved changes apply while the corresponding YAML definition stays the same. Editing or removing that definition in YAML and restarting discards that dashboard's saved override. A dashboard created entirely in the editor stays in storage until you delete it or define the same ID in YAML.
 
-### Music search and favorites
+### Music Assistant player
 
-The guest dashboard has a compact Music Assistant view for finding and playing tracks, albums and playlists. Enable it independently for each room.
+The guest dashboard has a compact Music Assistant player with search, favorites, and the room speaker's queue. Enable it independently for each room.
 
 1. Add a standalone **Music Assistant** player to the dashboard. For a Sonos speaker, select its Music Assistant entity.
 2. In Music Assistant, give a user profile explicit access to just that player and the intended music sources. For **Spotify only** mode, restrict that profile to a single Spotify source and turn on Spotify library sync for the items you want to show. Use a profile whose music library you want guests to see. [Music Assistant user management](https://www.music-assistant.io/settings/user-management/) · [Spotify library sync](https://www.music-assistant.io/music-providers/spotify/#other)
 3. In the editor, turn on **Enable music search and favorites**, choose **Music Assistant profile** or **Spotify only**, and select the account. If the dashboard also has fixed Spotify preset buttons, select the same profile and player for both. Save the dashboard and pair guest browsers again.
-4. In the guest music view, submit a song, album, artist or playlist name under **Search**. Open **Favorites** to see favorite tracks, albums or playlists for the selected profile. In Spotify mode the playlists tab includes synced Spotify playlists such as **Liked Songs** when available. Choose **Play** to play a result on the room's speaker. Use **Load more** to see additional favorites when available.
+4. In the guest music view, submit a song, album, artist or playlist name under **Search**. Open **Favorites** to see favorite tracks, albums or playlists for the selected profile. In Spotify mode the playlists tab includes synced Spotify playlists such as **Liked Songs** when available. Choose **Play** to play a result or **Add to queue** to save it for later. Open **Queue** to see the current track and upcoming items from the profile's allowed sources. Use **Load more** when available.
 
 The music view uses Music Assistant server API schema 101 or newer and the Music Assistant connection in Core 2026.12.2. The connection must be able to list user profiles. The browser receives result titles and temporary play buttons while Music Assistant handles account access and playback. Grouped players and profiles with unrestricted player or source access are excluded from this feature.
 
@@ -57,6 +57,12 @@ The official Spotify API does not directly support Sonos playback. Use the speak
 5. Save the dashboard. Each guest sees buttons for the approved items. The guest browser never receives the account name, source ID, media URI or provider credentials.
 
 The selected Music Assistant username applies to Spotify presets and library favorites on one designated output per dashboard. Music Assistant resolves the Spotify source assigned to that user, so changing the user's source assignment also changes the dashboard's account. The integration checks the account and player before dispatching [`music_assistant.play_media`](https://www.home-assistant.io/actions/music_assistant.play_media/). If the account cannot be verified, playback requests using that account fail. Transport controls operate on the existing queue. They do not switch accounts. Only allow play, resume or skip if guests may control that queue.
+
+### Optional Sonos Card
+
+Add a native **Sonos** player in the dashboard editor, choose its allowed actions and enable **Show Sonos Card**. Save the dashboard and pair guest browsers again. The original open-source Sonos Card v10.12.0 runs locally in its own browser frame. [Sonos Card source and release](https://github.com/punxaphil/custom-sonos-card/releases/tag/v10.12.0)
+
+The card offers the approved playback and volume controls for the selected speaker. The dashboard continues to show configured favorites below the player. Grouping, device discovery and broader Home Assistant controls stay in the administrator interface. The standard Sonos controls appear if the card fails to load.
 
 ### Optional Overkiz sun shades
 
@@ -87,6 +93,7 @@ restricted_dashboard:
           entity_id: media_player.kinderzimmer_1
           actions: [play, pause, stop, next_track, previous_track, volume_set]
           max_volume: 0.30
+          sonos_card: true
       scripts:
         bedtime: script.kinderzimmer_1_gute_nacht
     guest:
@@ -230,6 +237,7 @@ For direct port forwarding, remove the public forwarding rule or put a path-filt
 | Access denied | Check the device's actual IPv4 or IPv6 source CIDR and the exact scheme, hostname, and port it opened. Check your proxy, VPN, and remote-access route. |
 | Pairing fails | Use a direct connection to the configured HTTPS origin and a fresh code. Check the URL spelling, since a mistyped dashboard ID can also show the pairing screen. After several attempts, wait for the rate limit to clear. |
 | Sonos controls are disabled | Check that the alias points to an entity from the Sonos integration, the speaker is available and standalone, and the entity advertises the required features. |
+| Standard Sonos controls appear | Enable **Show Sonos Card** for the native Sonos player in the editor. If the card cannot load, the dashboard uses the standard controls. |
 | Sidebar panel unavailable | Check that the component is loaded, sign in as an administrator on an allowed network using direct HTTPS and refresh the Home Assistant frontend. |
 | Music search accounts are missing | Check the Music Assistant server version, Home Assistant connection, profile's single-player restriction and source permissions, then use **Refresh library accounts**. |
 | No Spotify accounts appear | Check the Music Assistant source filter, user and player permissions, connection and user-list access. Ungroup the player and use **Refresh accounts**. |
@@ -260,9 +268,10 @@ The browser checks use Playwright CLI and simulated dashboard and admin response
 playwright-cli -s=restricted-dashboard-test open about:blank --browser=chrome
 playwright-cli -s=restricted-dashboard-test run-code --filename tests/frontend-browser.cjs
 playwright-cli -s=restricted-dashboard-test run-code --filename tests/editor-browser.cjs
+playwright-cli -s=restricted-dashboard-test run-code --filename tests/sonos-card-browser.cjs
 playwright-cli -s=restricted-dashboard-test close
 ```
 
 GitHub Actions runs Ruff, pytest, hassfest, and HACS validation. [HACS validation](https://hacs.xyz/docs/publish/action/) · [Home Assistant hassfest](https://contributors.home-assistant.io/blog/2020/04/16/hassfest/)
 
-The [MIT license](LICENSE) covers Restricted Dashboard and its tests and documentation.
+The [MIT license](LICENSE) covers Restricted Dashboard's code, tests and documentation. The bundled [Sonos Card](https://github.com/punxaphil/custom-sonos-card/tree/v10.12.0) is distributed under Apache-2.0.
