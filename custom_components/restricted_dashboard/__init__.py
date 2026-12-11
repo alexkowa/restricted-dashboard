@@ -1,24 +1,30 @@
-"""Set up Restricted Dashboard from Home Assistant's YAML configuration."""
+"""Set up Restricted Dashboard from a config entry or existing YAML."""
 
+import asyncio
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from homeassistant.components import panel_custom
+from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util.hass_dict import HassKey
 
 from .auth import CredentialStore
 from .config import CONFIG_SCHEMA as CONFIG_SCHEMA
-from .config import parse_config
-from .const import DOMAIN, SHELL_PATH
+from .config import Settings, parse_config
+from .const import DOMAIN, PANEL_PATH, SHELL_PATH, YAML_CONFIGURED
 from .editor import DashboardEditor
 from .views import (
     DashboardAdminView,
     DashboardEditorView,
     DashboardMutationView,
+    DashboardRoute,
     DashboardShellView,
     DashboardStateView,
+    DashboardView,
 )
 
 _FRONTEND = Path(__file__).parent / "frontend"
@@ -30,18 +36,65 @@ _ASSETS = (
     "locales/en.json",
     "locales/de.json",
 )
+_GUEST_AND_PAIRING_VIEWS = (
+    DashboardShellView,
+    DashboardStateView,
+    DashboardMutationView,
+    DashboardAdminView,
+)
+
+
+@dataclass(slots=True)
+class DashboardSite:
+    """Hold the routes for one currently configured dashboard installation."""
+
+    html: bytes
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    views: dict[type[DashboardView], DashboardView] = field(default_factory=dict)
+    editor: DashboardEditor | None = None
+    entry_id: str | None = None
+
+
+_DATA_SITE = HassKey[DashboardSite]("restricted_dashboard_site")
+
+
+async def _async_activate(
+    hass: HomeAssistant, settings: Settings, entry_id: str | None = None
+) -> bool:
+    site = hass.data[_DATA_SITE]
+    async with site.lock:
+        if site.editor is not None:
+            return False
+        credentials = CredentialStore()
+        editor = DashboardEditor(hass, settings, credentials)
+        await editor.async_load()
+        if hass.is_stopping:
+            return False
+        await panel_custom.async_register_panel(
+            hass,
+            frontend_url_path=PANEL_PATH,
+            webcomponent_name="restricted-dashboard-editor",
+            sidebar_title="Restricted Dashboard",
+            sidebar_icon="mdi:tablet-dashboard",
+            module_url=f"{SHELL_PATH}/assets/editor.js",
+            require_admin=True,
+            config_panel_domain=DOMAIN if entry_id is not None else None,
+        )
+        site.views.update(
+            (view, view(hass, settings, credentials, site.html))
+            for view in _GUEST_AND_PAIRING_VIEWS
+        )
+        site.views[DashboardEditorView] = DashboardEditorView(editor)
+        site.editor = editor
+        site.entry_id = entry_id
+    return True
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register local assets and scoped routes."""
-    if DOMAIN not in config:
-        return True
-
-    settings = parse_config(config[DOMAIN])
-    credentials = CredentialStore()
-    editor = DashboardEditor(hass, settings, credentials)
-    await editor.async_load()
+    """Register routes once, allowing config entries to be loaded and unloaded."""
+    hass.data[YAML_CONFIGURED] = DOMAIN in config
     html = await hass.async_add_executor_job((_FRONTEND / "index.html").read_bytes)
+    site = hass.data[_DATA_SITE] = DashboardSite(html)
     await hass.http.async_register_static_paths(
         [
             StaticPathConfig(
@@ -50,29 +103,38 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             for asset in _ASSETS
         ]
     )
-    for view in (
-        DashboardShellView,
-        DashboardStateView,
-        DashboardMutationView,
-        DashboardAdminView,
-    ):
-        hass.http.register_view(view(hass, settings, credentials, html))
-
-    hass.http.register_view(DashboardEditorView(editor))
-    await panel_custom.async_register_panel(
-        hass,
-        frontend_url_path="restricted-dashboard-admin",
-        webcomponent_name="restricted-dashboard-editor",
-        sidebar_title="Restricted Dashboard",
-        sidebar_icon="mdi:tablet-dashboard",
-        module_url=f"{SHELL_PATH}/assets/editor.js",
-        require_admin=True,
-    )
+    for view in (*_GUEST_AND_PAIRING_VIEWS, DashboardEditorView):
+        hass.http.register_view(DashboardRoute(view, site.views))
 
     @callback
     def close_credentials(_event: Event) -> None:
         """Invalidate in-memory sessions before Core stops."""
-        credentials.close()
+        if site.editor is not None:
+            site.editor.credentials.close()
 
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, close_credentials)
+
+    if DOMAIN in config:
+        return await _async_activate(hass, parse_config(config[DOMAIN]))
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Load the admin editor using the allowlists entered in the setup form."""
+    if hass.data[YAML_CONFIGURED]:
+        return True
+    settings = parse_config({**entry.data, "dashboards": {}})
+    return await _async_activate(hass, settings, entry.entry_id)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Close the config entry's editor and sessions before allowing reload."""
+    site = hass.data[_DATA_SITE]
+    async with site.lock:
+        if site.entry_id == entry.entry_id and site.editor is not None:
+            site.views.clear()
+            frontend.async_remove_panel(hass, PANEL_PATH)
+            await site.editor.async_close()
+            site.editor = None
+            site.entry_id = None
     return True

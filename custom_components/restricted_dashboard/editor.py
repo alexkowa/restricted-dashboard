@@ -146,6 +146,12 @@ class DashboardEditor:
         if self._changes != saved:
             await self._persist(self._changes)
 
+    async def async_close(self) -> None:
+        """Revoke runtime credentials and wait for any active save to finish."""
+        self.credentials.close()
+        async with self._lock:
+            pass
+
     def snapshot(self) -> dict[str, Any]:
         """Get the current administrator view without network or auth secrets."""
         return {

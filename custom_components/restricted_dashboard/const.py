@@ -1,6 +1,10 @@
 """Constants for Restricted Dashboard."""
 
+from homeassistant.util.hass_dict import HassKey
+
 DOMAIN = "restricted_dashboard"
+PANEL_PATH = "restricted-dashboard-admin"
+YAML_CONFIGURED = HassKey[bool]("restricted_dashboard_yaml_configured")
 SHELL_PATH = "/restricted-dashboard"
 API_PATH = "/api/restricted_dashboard"
 SESSION_COOKIE = "__Secure-restricted_dashboard"

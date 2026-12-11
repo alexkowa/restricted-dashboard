@@ -1,0 +1,42 @@
+{
+  "config": {
+    "abort": {
+      "configured_in_yaml": "Restricted Dashboard uses your YAML configuration. Open Restricted Dashboard in the sidebar to edit your dashboards."
+    },
+    "create_entry": {
+      "default": "Open [Restricted Dashboard]({editor_path}) from an approved HTTPS address to add components and pair guest devices."
+    },
+    "error": {
+      "https_required": "Enter at least one HTTPS address to use the dashboard editor.",
+      "invalid_configuration": "Check the allowed networks and addresses.",
+      "invalid_networks": "Enter one valid IPv4 or IPv6 CIDR per line. Use the network address with its prefix length.",
+      "invalid_origins": "Enter one HTTP or HTTPS address per line. Include the port if needed and omit paths and trailing slashes."
+    },
+    "step": {
+      "reconfigure": {
+        "title": "Change dashboard network access",
+        "description": "Specify where administrators and guest devices can reach the dashboard. Changing these settings requires pairing guest devices again.",
+        "data": {
+          "allowed_networks": "Allowed networks",
+          "allowed_origins": "Allowed addresses"
+        },
+        "data_description": {
+          "allowed_networks": "One IPv4 or IPv6 CIDR per line, such as 192.168.50.0/24.",
+          "allowed_origins": "One direct Home Assistant origin per line, such as https://ha.example.net:8123."
+        }
+      },
+      "user": {
+        "title": "Set up Restricted Dashboard",
+        "description": "Enter the local networks and direct Home Assistant addresses your administrator and guest devices will use.",
+        "data": {
+          "allowed_networks": "Allowed networks",
+          "allowed_origins": "Allowed addresses"
+        },
+        "data_description": {
+          "allowed_networks": "One IPv4 or IPv6 CIDR per line, such as 192.168.50.0/24.",
+          "allowed_origins": "One direct Home Assistant origin per line, such as https://ha.example.net:8123."
+        }
+      }
+    }
+  }
+}

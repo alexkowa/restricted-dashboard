@@ -1,0 +1,42 @@
+{
+  "config": {
+    "abort": {
+      "configured_in_yaml": "Restricted Dashboard verwendet deine YAML-Konfiguration. Öffne Restricted Dashboard in der Seitenleiste, um deine Dashboards zu bearbeiten."
+    },
+    "create_entry": {
+      "default": "Öffne [Restricted Dashboard]({editor_path}) über eine erlaubte HTTPS-Adresse, um Komponenten hinzuzufügen und Gastgeräte zu koppeln."
+    },
+    "error": {
+      "https_required": "Gib mindestens eine HTTPS-Adresse ein, um den Dashboard-Editor zu verwenden.",
+      "invalid_configuration": "Prüfe die erlaubten Netzwerke und Adressen.",
+      "invalid_networks": "Gib pro Zeile einen gültigen IPv4- oder IPv6-Adressbereich im CIDR-Format ein. Verwende die Netzwerkadresse mit Präfixlänge.",
+      "invalid_origins": "Gib pro Zeile eine HTTP- oder HTTPS-Adresse ein. Gib bei Bedarf den Port an und lass Pfade und abschließende Schrägstriche weg."
+    },
+    "step": {
+      "reconfigure": {
+        "title": "Netzwerkzugriff auf Dashboards ändern",
+        "description": "Lege fest, über welche Netzwerke und Adressen Administratoren und Gastgeräte das Dashboard erreichen. Nach einer Änderung müssen Gastgeräte erneut gekoppelt werden.",
+        "data": {
+          "allowed_networks": "Erlaubte Netzwerke",
+          "allowed_origins": "Erlaubte Adressen"
+        },
+        "data_description": {
+          "allowed_networks": "Ein IPv4- oder IPv6-Adressbereich im CIDR-Format pro Zeile, zum Beispiel 192.168.50.0/24.",
+          "allowed_origins": "Eine direkte Home Assistant-Adresse pro Zeile, zum Beispiel https://ha.example.net:8123."
+        }
+      },
+      "user": {
+        "title": "Restricted Dashboard einrichten",
+        "description": "Gib die lokalen Netzwerke und direkten Home Assistant-Adressen ein, die Administratoren und Gastgeräte verwenden.",
+        "data": {
+          "allowed_networks": "Erlaubte Netzwerke",
+          "allowed_origins": "Erlaubte Adressen"
+        },
+        "data_description": {
+          "allowed_networks": "Ein IPv4- oder IPv6-Adressbereich im CIDR-Format pro Zeile, zum Beispiel 192.168.50.0/24.",
+          "allowed_origins": "Eine direkte Home Assistant-Adresse pro Zeile, zum Beispiel https://ha.example.net:8123."
+        }
+      }
+    }
+  }
+}

@@ -11,36 +11,29 @@ Restricted Dashboard targets Home Assistant Core **2026.12.2**, including Home A
 1. In Home Assistant, open **HACS → ⋮ → Custom repositories**.
 2. Paste `https://github.com/alexkowa/restricted-dashboard`, choose **Integration**, and select **Add**.
 3. Open **Restricted Dashboard** in HACS and select **Download**.
-4. Add the configuration below and restart Home Assistant. [HACS custom repositories](https://hacs.xyz/docs/faq/custom_repositories/)
+4. Restart Home Assistant and follow [Set up the graphical editor](#set-up-the-graphical-editor). [HACS custom repositories](https://hacs.xyz/docs/faq/custom_repositories/)
 
 ### Manual installation
 
-Copy the entire `custom_components/restricted_dashboard` directory to `/config/custom_components/restricted_dashboard` on Home Assistant OS. The destination must contain `manifest.json` and the `frontend/` directory. Add the configuration below and restart Home Assistant. [Accessing the Home Assistant configuration directory](https://www.home-assistant.io/docs/configuration/#to-find-the-configuration-directory)
+Copy the entire `custom_components/restricted_dashboard` directory to `/config/custom_components/restricted_dashboard` on Home Assistant OS. The destination must contain `manifest.json` and the `frontend/` directory. Restart Home Assistant and follow [Set up the graphical editor](#set-up-the-graphical-editor). [Accessing the Home Assistant configuration directory](https://www.home-assistant.io/docs/configuration/#to-find-the-configuration-directory)
 
 ## Configure
 
 ### Set up the graphical editor
 
-If you already use version 0.1.0, keep your YAML and restart Home Assistant after upgrading. Your dashboards will appear in the editor. For a new installation, add this block to `configuration.yaml` with your own trusted subnet and direct HTTPS origin. Include the administrator's network and the guest devices' networks.
+1. In Home Assistant, open **Settings → Devices & services → Add integration** and search for **Restricted Dashboard**.
+2. Enter the allowed client networks in CIDR notation and the exact allowed browser origins, with one value per line. Include the administrator's network and the guest devices' networks. Include at least one direct HTTPS origin, such as `https://homeassistant.example.internal:8123`. Use the actual scheme, hostname and port, with no path or trailing slash. See [Network and HTTPS](#network-and-https).
+3. Sign in as an administrator at the allowed HTTPS address and open **Restricted Dashboard** in the sidebar. Select **New dashboard**. Set a title, URL slug, guest language and access mode. The editor uses your Home Assistant language, with English and German translations.
+4. Add each light, speaker, shade or script the room needs. Pick the entity from the list and choose the allowed actions. Set a separate maximum volume for each speaker with volume controls. The display alias becomes the guest label, with spaces replacing hyphens and underscores.
+5. Save, then select **Pair device**. On the guest device, open the room link shown in the editor and enter the code. Each new paired browser needs its own code. **Revoke access** signs out all paired browsers for that room.
 
-```yaml
-restricted_dashboard:
-  allowed_networks:
-    - 192.168.50.0/24
-  allowed_origins:
-    - https://homeassistant.example.internal:8123
-  dashboards: {}
-```
+Repeat for other rooms. To update the allowlists for a setup created through the GUI, open **Settings → Devices & services → Restricted Dashboard** and choose **Reconfigure** from the integration entry menu. Reconfiguring reloads the integration and requires paired devices to pair again.
 
-1. Check the configuration and restart Home Assistant. Sign in as an administrator using the allowed HTTPS address, directly connected to Core. See [Network and HTTPS](#network-and-https).
-2. Open **Restricted Dashboard** in the sidebar, or visit `/restricted-dashboard-admin`. Select **New dashboard**. Set a title, URL slug, guest language and access mode. The editor uses your Home Assistant language, with English and German translations.
-3. Add each light, speaker, shade or script the room needs. Pick the entity from the list and choose the allowed actions. Set a separate maximum volume for each speaker with volume controls. The display alias becomes the guest label, with spaces replacing hyphens and underscores.
-4. Save, then select **Pair device**. On the guest device, open the room link shown in the editor and enter the code. Each new paired browser needs its own code. **Revoke access** signs out all paired browsers for that room.
-5. Repeat for other rooms. The URLs, devices, accounts, permissions, volume limits and sessions are independent.
+If you already have a `restricted_dashboard` block in YAML, keep it and open the sidebar panel directly. Existing YAML instances keep their network and origin settings in YAML. The panel can edit their dashboard components.
 
 Saves apply immediately. Changing or deleting a dashboard invalidates its outstanding pairing code and sessions. The editor stores dashboard settings in Home Assistant's private `.storage/restricted_dashboard.dashboards` file. No Spotify passwords, Home Assistant tokens or guest codes are saved there. If Core reports corrupted storage, restore this file from backup before restarting. Include Home Assistant storage when backing up the configuration.
 
-Trusted networks and origins stay in YAML. A dashboard defined in YAML can be edited or deleted from the panel. Its saved changes apply while the corresponding YAML definition stays the same. Editing or removing that definition in YAML and restarting discards that dashboard's saved override. A dashboard created entirely in the editor stays in storage until you delete it or define the same ID in YAML.
+A dashboard defined in YAML can be edited or deleted from the panel. Its saved changes apply while the corresponding YAML definition stays the same. Editing or removing that definition in YAML and restarting discards that dashboard's saved override. A dashboard created entirely in the editor stays in storage until you delete it or define the same ID in YAML.
 
 ### Music Assistant and the default Spotify account
 
@@ -60,7 +53,7 @@ Set up the [Overkiz integration](https://www.home-assistant.io/integrations/over
 
 ### Configure dashboards in YAML
 
-Add one `restricted_dashboard` block to `configuration.yaml`. Replace each example subnet, hostname, and entity ID. `allowed_networks` contains the source CIDRs of the actual dashboard clients. `allowed_origins` contains exact browser origins, with scheme and a non-default port if used. Leave off the trailing slash. Check entity IDs under **Settings → Tools → States**. [Home Assistant tools](https://www.home-assistant.io/docs/tools/dev-tools/)
+For a YAML-based installation, add one `restricted_dashboard` block to `configuration.yaml`. Replace each example subnet, hostname, and entity ID. `allowed_networks` contains the source CIDRs of the actual dashboard clients. `allowed_origins` contains exact browser origins, with scheme and a non-default port if used. Leave off the trailing slash. Check entity IDs under **Settings → Tools → States**. [Home Assistant tools](https://www.home-assistant.io/docs/tools/dev-tools/)
 
 ```yaml
 restricted_dashboard:
@@ -229,7 +222,7 @@ For direct port forwarding, remove the public forwarding rule or put a path-filt
 
 ## Uninstall
 
-1. Delete any editor-created dashboards you no longer want to retain. Remove the `restricted_dashboard` block from `configuration.yaml` and restart Home Assistant to close the dashboard routes.
+1. Delete any editor-created dashboards you no longer want to retain. Remove the Restricted Dashboard entry from **Settings → Devices & services**. For a YAML installation, remove the `restricted_dashboard` block from `configuration.yaml` and restart Home Assistant.
 2. Remove **Restricted Dashboard** from HACS, or delete the manually installed `/config/custom_components/restricted_dashboard` directory. Restart Home Assistant after removing the files.
 3. Remove any tablet shortcuts and dedicated network rules you created for the integration.
 

@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 from aiohttp import CookieJar, TCPConnector, web
@@ -21,7 +21,7 @@ from homeassistant.auth import auth_manager_from_config
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 from homeassistant.components.frontend import DATA_PANELS
 from homeassistant.components.http.server import HomeAssistantHTTP
-from homeassistant.config_entries import ConfigEntries
+from homeassistant.config_entries import SOURCE_USER, ConfigEntries, ConfigEntry
 from homeassistant.const import (
     EVENT_HOMEASSISTANT_FINAL_WRITE,
     EVENT_HOMEASSISTANT_STOP,
@@ -266,9 +266,14 @@ async def dashboard_server(
         raw["allowed_networks"] = ["192.0.2.0/24", "2001:db8::/32"]
     elif mode == "empty":
         raw["dashboards"] = {}
-    assert await restricted_dashboard.async_setup(
-        hass, restricted_dashboard.CONFIG_SCHEMA({DOMAIN: raw})
-    )
+    if mode == "gui":
+        # Core keeps the router open for integrations added to a running instance.
+        # TestServer would otherwise freeze it when the loopback socket starts.
+        monkeypatch.setattr(hass.http.app.router, "freeze", lambda: None)
+    else:
+        assert await restricted_dashboard.async_setup(
+            hass, restricted_dashboard.CONFIG_SCHEMA({DOMAIN: raw})
+        )
     use_tls = mode not in ("http", "ipv6")
     server = TestServer(
         hass.http.app,
@@ -283,6 +288,10 @@ async def dashboard_server(
         cookie_jar=CookieJar(unsafe=True),
         connector=TCPConnector(ssl=False),
     ) as client:
+        if mode == "gui":
+            assert await restricted_dashboard.async_setup(
+                hass, restricted_dashboard.CONFIG_SCHEMA({})
+            )
         yield DashboardServer(hass, client, origin, admin, guest, clock, calls)
     hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
     hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
@@ -863,6 +872,87 @@ async def test_editor_creates_guest_dashboard_from_empty_yaml(dashboard_server):
     removed = await server.edit(await created.json(), "delete", "guest")
     assert (await removed.json())["dashboards"] == {}
     assert (await server.get("guest")).status == 401
+
+
+def _gui_entry(*, allowed_networks=None) -> ConfigEntry:
+    return ConfigEntry(
+        domain=DOMAIN,
+        source=SOURCE_USER,
+        title="Restricted Dashboard",
+        data={
+            "allowed_networks": allowed_networks or ["127.0.0.0/8"],
+            "allowed_origins": [_TLS_ORIGIN],
+        },
+        discovery_keys=MappingProxyType({}),
+        minor_version=1,
+        options={},
+        subentries_data=None,
+        unique_id=DOMAIN,
+        version=1,
+    )
+
+
+@pytest.mark.parametrize("dashboard_server", ["gui"], indirect=True)
+async def test_gui_entry_opens_component_editor_and_restores_rooms_after_reload(
+    dashboard_server,
+):
+    server = dashboard_server
+    hass = server.hass
+    panel_path = "restricted-dashboard-admin"
+    assert panel_path not in hass.data.get(DATA_PANELS, {})
+    assert (await server.get("room")).status == 503
+    entry = _gui_entry()
+    assert await restricted_dashboard.async_setup_entry(hass, entry)
+    panel = hass.data[DATA_PANELS][panel_path]
+    assert panel.require_admin is True
+    assert panel.config_panel_domain == DOMAIN
+
+    snapshot = await server.editor_snapshot()
+    assert snapshot["dashboards"] == {}
+    assert any(item["id"] == "light.room" for item in snapshot["choices"]["lights"])
+    room = _server_config()["dashboards"]["room"]
+    saved = await server.edit(snapshot, "create", "room", room)
+    assert saved.status == 200, await saved.text()
+    configured = await saved.json()
+    assert (await server.pair()).status == 200
+    previously_valid_csrf = await server.csrf()
+    unredeemed_code = await server.issue()
+
+    assert await restricted_dashboard.async_unload_entry(hass, entry)
+    assert panel_path not in hass.data.get(DATA_PANELS, {})
+    disabled = await server.get("room")
+    assert disabled.status == 503
+    assert await disabled.json() == {"error": "unavailable"}
+    assert (
+        await server.post("room", "action", _LAMP, csrf=previously_valid_csrf)
+    ).status == 503
+    assert not server.service_calls
+
+    assert await restricted_dashboard.async_setup_entry(hass, entry)
+    restored = await server.editor_snapshot()
+    assert restored["dashboards"] == configured["dashboards"]
+    assert restored["revision"] != configured["revision"]
+    assert (await server.get("room")).status == 401
+    assert (await server.pair(code=unredeemed_code)).status == 401
+    assert (await server.pair()).status == 200
+    fresh_csrf = await server.csrf()
+    assert (await server.post("room", "action", _LAMP, csrf=fresh_csrf)).status == 200
+    assert server.service_calls == [{"entity_id": "light.room", "brightness_pct": 55}]
+
+
+async def test_yaml_settings_take_precedence_over_gui_entry(dashboard_server):
+    server = dashboard_server
+    hass = server.hass
+    entry = _gui_entry(allowed_networks=["192.0.2.0/24"])
+    before = await server.editor_snapshot()
+    assert (await server.pair()).status == 200
+
+    assert await restricted_dashboard.async_setup_entry(hass, entry)
+    assert await server.editor_snapshot() == before
+    assert (await server.get("room")).status == 200
+    assert await restricted_dashboard.async_unload_entry(hass, entry)
+    assert await server.editor_snapshot() == before
+    assert (await server.get("room")).status == 200
 
 
 async def test_editor_reloads_storage_and_discards_changed_or_removed_yaml_seeds(

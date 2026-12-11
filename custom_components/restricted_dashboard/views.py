@@ -221,20 +221,6 @@ class DashboardView(HomeAssistantView):
         self.credentials = credentials
         self.html = html
 
-    def register(
-        self, hass: HomeAssistant, app: web.Application, router: web.UrlDispatcher
-    ) -> list[AbstractRoute]:
-        """Use HA's view wrapper and omit its automatic configured CORS policy."""
-        assert self.url is not None
-        routes = []
-        for method in ("GET", "POST"):
-            if (handler := getattr(self, method.lower(), None)) is not None:
-                wrapped = request_handler_factory(hass, self, handler)
-                routes.append(
-                    router.add_route(method, self.url, wrapped, name=self.name)
-                )
-        return routes
-
     def _boundary(
         self, request: web.Request, *, check_fetch_site: bool = True
     ) -> tuple[str, str]:
@@ -288,6 +274,46 @@ class DashboardView(HomeAssistantView):
                 "pair", dashboard_id, origin, client
             ),
         )
+
+
+class DashboardRoute(HomeAssistantView):
+    """Route each request to the active site's view for its entire lifetime."""
+
+    def __init__(
+        self,
+        view_type: type[DashboardView],
+        active: dict[type[DashboardView], DashboardView],
+    ) -> None:
+        self.url = view_type.url
+        self.name = view_type.name
+        self.requires_auth = view_type.requires_auth
+        self.max_body_size = view_type.max_body_size
+        self._view_type = view_type
+        self._active = active
+
+    def register(
+        self, hass: HomeAssistant, app: web.Application, router: web.UrlDispatcher
+    ) -> list[AbstractRoute]:
+        """Use HA's view wrapper without its automatic configured CORS policy."""
+        assert self.url is not None
+        routes = []
+        for method in ("get", "post"):
+            if not hasattr(self._view_type, method):
+                continue
+
+            @_safe_errors
+            async def dispatch(
+                request: web.Request, _method: str = method, **params: str
+            ) -> web.Response:
+                if (view := self._active.get(self._view_type)) is None:
+                    raise RequestError(503, "unavailable")
+                return await getattr(view, _method)(request, **params)
+
+            wrapped = request_handler_factory(hass, self, dispatch)
+            routes.append(
+                router.add_route(method.upper(), self.url, wrapped, name=self.name)
+            )
+        return routes
 
 
 class DashboardShellView(DashboardView):
@@ -517,6 +543,8 @@ class DashboardEditorView(AdminView):
     async def post(self, request: web.Request) -> web.Response:
         self._authorize(request)
         payload = await _json_body(request, self.max_body_size)
+        if self.credentials.closed:
+            raise RequestError(503, "unavailable")
         if payload.get("operation") == "accounts":
             entity = payload.get("entity_id")
             if (
@@ -526,7 +554,10 @@ class DashboardEditorView(AdminView):
                 or not valid_entity_id(entity)
             ):
                 raise RequestError(400, "invalid_request")
-            return _json({"accounts": await async_spotify_accounts(self.hass, entity)})
+            accounts = await async_spotify_accounts(self.hass, entity)
+            if self.credentials.closed:
+                raise RequestError(503, "unavailable")
+            return _json({"accounts": accounts})
         try:
             # Finish the durable update even if the administrator closes the tab.
             await asyncio.shield(

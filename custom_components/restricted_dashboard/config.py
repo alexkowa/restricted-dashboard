@@ -360,6 +360,6 @@ def parse_config(raw: object) -> Settings:
 
 
 CONFIG_SCHEMA = validation.Schema(
-    {validation.Required(DOMAIN): parse_config},
+    {validation.Optional(DOMAIN): parse_config},
     extra=validation.ALLOW_EXTRA,
 )

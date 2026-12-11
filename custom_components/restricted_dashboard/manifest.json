@@ -2,10 +2,12 @@
   "domain": "restricted_dashboard",
   "name": "Restricted Dashboard",
   "codeowners": ["@alexkowa"],
+  "config_flow": true,
   "dependencies": ["http", "panel_custom"],
   "documentation": "https://github.com/alexkowa/restricted-dashboard#readme",
   "integration_type": "service",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/alexkowa/restricted-dashboard/issues",
-  "version": "0.2.0"
+  "single_config_entry": true,
+  "version": "0.2.1"
 }
