@@ -54,6 +54,16 @@ class DashboardSite:
     editor: DashboardEditor | None = None
     entry_id: str | None = None
 
+    def close(self) -> None:
+        """Invalidate sessions and discard pending music references."""
+        if self.editor is not None:
+            self.editor.credentials.close()
+        if isinstance(
+            view := self.views.get(DashboardMutationView), DashboardMutationView
+        ):
+            view.library.close()
+        self.views.clear()
+
 
 _DATA_SITE = HassKey[DashboardSite]("restricted_dashboard_site")
 
@@ -109,8 +119,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     @callback
     def close_credentials(_event: Event) -> None:
         """Invalidate in-memory sessions before Core stops."""
-        if site.editor is not None:
-            site.editor.credentials.close()
+        site.close()
 
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, close_credentials)
 
@@ -132,7 +141,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     site = hass.data[_DATA_SITE]
     async with site.lock:
         if site.entry_id == entry.entry_id and site.editor is not None:
-            site.views.clear()
+            site.close()
             frontend.async_remove_panel(hass, PANEL_PATH)
             await site.editor.async_close()
             site.editor = None

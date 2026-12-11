@@ -1,6 +1,6 @@
 # Restricted Dashboard for Home Assistant
 
-Give a child or guest a room dashboard for selected lights, Sonos and Music Assistant players, Spotify presets, Overkiz sun shades and scripts. The dashboard opens in a regular browser without a Home Assistant account. It runs inside Home Assistant Core with English and German controls, and it serves its assets locally.
+Give a child or guest a room dashboard for selected lights, Sonos and Music Assistant players, music search, Spotify favorites and presets, Overkiz sun shades and scripts. The dashboard opens in a regular browser without a Home Assistant account. It runs inside Home Assistant Core with English and German controls, and it serves its assets locally.
 
 Restricted Dashboard targets Home Assistant Core **2026.12.2**, including Home Assistant OS and Green. Verification used that Core release, simulated devices, and a headless browser. [Core 2026.12.2](https://github.com/home-assistant/core/releases/tag/2026.12.2)
 
@@ -34,6 +34,17 @@ If you already have a `restricted_dashboard` block in YAML, keep it and open the
 Saves apply immediately. Changing or deleting a dashboard invalidates its outstanding pairing code and sessions. The editor stores dashboard settings in Home Assistant's private `.storage/restricted_dashboard.dashboards` file. No Spotify passwords, Home Assistant tokens or guest codes are saved there. If Core reports corrupted storage, restore this file from backup before restarting. Include Home Assistant storage when backing up the configuration.
 
 A dashboard defined in YAML can be edited or deleted from the panel. Its saved changes apply while the corresponding YAML definition stays the same. Editing or removing that definition in YAML and restarting discards that dashboard's saved override. A dashboard created entirely in the editor stays in storage until you delete it or define the same ID in YAML.
+
+### Music search and favorites
+
+The guest dashboard has a compact Music Assistant view for finding and playing tracks, albums and playlists. Enable it independently for each room.
+
+1. Add a standalone **Music Assistant** player to the dashboard. For a Sonos speaker, select its Music Assistant entity.
+2. In Music Assistant, give a user profile explicit access to just that player and the intended music sources. For **Spotify only** mode, restrict that profile to a single Spotify source and turn on Spotify library sync for the items you want to show. Use a profile whose music library you want guests to see. [Music Assistant user management](https://www.music-assistant.io/settings/user-management/) · [Spotify library sync](https://www.music-assistant.io/music-providers/spotify/#other)
+3. In the editor, turn on **Enable music search and favorites**, choose **Music Assistant profile** or **Spotify only**, and select the account. If the dashboard also has fixed Spotify preset buttons, select the same profile and player for both. Save the dashboard and pair guest browsers again.
+4. In the guest music view, submit a song, album, artist or playlist name under **Search**. Open **Favorites** to see favorite tracks, albums or playlists for the selected profile. In Spotify mode the playlists tab includes synced Spotify playlists such as **Liked Songs** when available. Choose **Play** to play a result on the room's speaker. Use **Load more** to see additional favorites when available.
+
+The music view uses Music Assistant server API schema 101 or newer and the Music Assistant connection in Core 2026.12.2. The connection must be able to list user profiles. The browser receives result titles and temporary play buttons while Music Assistant handles account access and playback. Grouped players and profiles with unrestricted player or source access are excluded from this feature.
 
 ### Music Assistant and the default Spotify account
 
@@ -111,7 +122,7 @@ sonos:
       media_content_type: favorite_item_id
 ```
 
-The following example is a single dashboard under `dashboards`. Replace the user, entities, library ID and illustrative Spotify ID before use. For library-only playback without a Spotify account, omit both `spotify` and the `play_spotify` action. For an account with library favorites alone, omit `presets` and `play_spotify`.
+The following example is a single dashboard under `dashboards`. Replace the user, entities, library ID and illustrative Spotify ID before use. For Music Assistant library playback without a Spotify account, set `music_library.spotify: false`, omit the top-level `spotify` settings and remove the `play_spotify` action. For an account with library favorites alone, omit `presets` and `play_spotify`.
 
 ```yaml
 guest_room:
@@ -127,6 +138,10 @@ guest_room:
           title: Library playlist
           media_content_type: playlist
           media_content_id: "123"
+  music_library:
+    player: speaker
+    username: guest_music
+    spotify: true
   spotify:
     player: speaker
     username: guest_music
@@ -216,6 +231,7 @@ For direct port forwarding, remove the public forwarding rule or put a path-filt
 | Pairing fails | Use a direct connection to the configured HTTPS origin and a fresh code. Check the URL spelling, since a mistyped dashboard ID can also show the pairing screen. After several attempts, wait for the rate limit to clear. |
 | Sonos controls are disabled | Check that the alias points to an entity from the Sonos integration, the speaker is available and standalone, and the entity advertises the required features. |
 | Sidebar panel unavailable | Check that the component is loaded, sign in as an administrator on an allowed network using direct HTTPS and refresh the Home Assistant frontend. |
+| Music search accounts are missing | Check the Music Assistant server version, Home Assistant connection, profile's single-player restriction and source permissions, then use **Refresh library accounts**. |
 | No Spotify accounts appear | Check the Music Assistant source filter, user and player permissions, connection and user-list access. Ungroup the player and use **Refresh accounts**. |
 | Shade missing or disabled | Confirm it is an Overkiz entity with an eligible original device class. Check the device's availability and supported actions. |
 | Light brightness is missing | Check that `set_brightness` is configured and the light reports a brightness-capable color mode. |

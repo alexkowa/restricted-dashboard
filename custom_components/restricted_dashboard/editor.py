@@ -31,8 +31,9 @@ def _serialize(dashboard: Dashboard) -> dict:
     raw["scripts"] = {
         alias: script.entity_id for alias, script in dashboard.scripts.items()
     }
-    if dashboard.spotify is None:
-        del raw["spotify"]
+    for optional in ("spotify", "music_library"):
+        if raw[optional] is None:
+            del raw[optional]
     for group in ("lights", "players", "covers"):
         for target in raw[group].values():
             target["actions"] = list(target["actions"])

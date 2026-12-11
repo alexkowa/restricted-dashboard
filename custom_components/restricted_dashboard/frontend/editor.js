@@ -234,7 +234,8 @@ class RestrictedDashboardEditor extends HTMLElement {
       }
       for (const [alias, item] of Object.entries(source[group] || {})) {
         rows.append(this.target(group, item.provider || group, alias, item,
-          source.spotify?.player === alias ? source.spotify : null));
+          source.spotify?.player === alias ? source.spotify : null,
+          source.music_library?.player === alias ? source.music_library : null));
       }
       section.append(rows);
       form.append(section);
@@ -259,6 +260,11 @@ class RestrictedDashboardEditor extends HTMLElement {
           }
           if (!aliases.size) throw Error(t("Add at least one control.", "Mindestens ein Bedienelement hinzufügen."));
           for (const row of groups.players.children) {
+            const library = row.musicLibrary?.();
+            if (library) {
+              if (dashboard.music_library) throw Error(t("Choose one player for music search.", "Nur einen Lautsprecher für die Musiksuche auswählen."));
+              dashboard.music_library = library;
+            }
             const account = row.spotify?.();
             if (!account) continue;
             if (dashboard.spotify) throw Error(t("Choose one default Spotify player per dashboard.", "Nur einen Spotify-Standardlautsprecher pro Dashboard wählen."));
@@ -266,6 +272,12 @@ class RestrictedDashboardEditor extends HTMLElement {
               throw Error(t("Add a Spotify preset or library favorite to this player.", "Einen Spotify- oder Bibliotheksfavoriten für diesen Lautsprecher hinzufügen."));
             }
             dashboard.spotify = account;
+          }
+          if (dashboard.spotify && dashboard.music_library &&
+              (dashboard.spotify.player !== dashboard.music_library.player ||
+               dashboard.spotify.username !== dashboard.music_library.username)) {
+            throw Error(t("Spotify presets and music search must use the same player and account.",
+              "Für Spotify-Favoritentasten und die Musiksuche denselben Lautsprecher und dasselbe Konto auswählen."));
           }
         }
         form.inert = true;
@@ -289,7 +301,7 @@ class RestrictedDashboardEditor extends HTMLElement {
     title.focus({ preventScroll: true });
   }
 
-  target(group, provider, alias = "", config = {}, spotify = null) {
+  target(group, provider, alias = "", config = {}, spotify = null, library = null) {
     const t = this.t;
     const entityId = group === "scripts" ? (alias ? config : "") : config.entity_id || "";
     const entries = this.data.choices[provider].map(item => [item.id, item.name + " · " + item.id]);
@@ -331,6 +343,7 @@ class RestrictedDashboardEditor extends HTMLElement {
       row.append(limit, favorites);
       if (provider === "music_assistant") {
         this.spotify(row, entity, name, spotify);
+        this.musicLibrary(row, entity, name, library);
       }
     }
     row.read = () => {
@@ -387,18 +400,15 @@ class RestrictedDashboardEditor extends HTMLElement {
     return block;
   }
 
-  spotify(row, entity, name, config) {
+  accountPicker(entity, { username, title, enabled, payload, refreshLabel, suggested }) {
     const t = this.t;
-    const enabled = input("", { type: "checkbox", required: false, checked: !!config });
-    const label = el("label", enabled, t("Use this player for the default Spotify account", "Diesen Lautsprecher für das Spotify-Standardkonto verwenden"));
-    label.className = "toggle";
     const prompt = t("Select an account", "Konto auswählen");
-    const user = select(config ? [[config.username, config.username]] : [], config?.username || "", prompt);
+    const user = select(username ? [[username, username]] : [], username || "", prompt);
     const helper = message("status");
     let generation = 0;
     const discover = async () => {
-      const request = ++generation;
-      const previous = user.value;
+      const current = ++generation;
+      const previous = user.value || suggested?.();
       user.replaceChildren(new Option(prompt, ""));
       if (!entity.value) {
         helper.textContent = t("Choose a Music Assistant player first.", "Zuerst einen Music Assistant-Lautsprecher auswählen.");
@@ -406,40 +416,94 @@ class RestrictedDashboardEditor extends HTMLElement {
       }
       helper.textContent = t("Checking accounts…", "Konten werden geprüft…");
       try {
-        const { accounts } = await this.request("admin/config", { operation: "accounts", entity_id: entity.value });
-        if (generation !== request) return;
-        for (const [username, source] of Object.entries(accounts)) {
-          user.add(new Option(username + " · " + source, username));
+        const { accounts } = await this.request("admin/config", { entity_id: entity.value, ...payload() });
+        if (generation !== current || !enabled.checked) return;
+        for (const [name, source] of Object.entries(accounts)) {
+          user.add(new Option(name + " · " + source, name));
         }
         if (Object.hasOwn(accounts, previous)) user.value = previous;
         helper.textContent = user.options.length > 1 ? "" : t(
           "No eligible account. Check the standalone player and Music Assistant user and source permissions.",
           "Kein geeignetes Konto. Einzelnen Lautsprecher sowie Benutzer- und Quellenrechte in Music Assistant prüfen.");
       } catch (reason) {
-        if (generation === request) helper.textContent = reason.message;
+        if (generation === current && enabled.checked) helper.textContent = reason.message;
       }
     };
+    entity.addEventListener("change", () => {
+      generation++;
+      user.replaceChildren(new Option(prompt, ""));
+      if (enabled.checked) discover();
+    });
+    const node = box("stack", box("grid compact", el("label", title, user),
+      button(refreshLabel, discover)), helper);
+    return { node, user, discover };
+  }
+
+  spotify(row, entity, name, config) {
+    const t = this.t;
+    const enabled = input("", { type: "checkbox", required: false, checked: !!config });
+    const label = el("label", enabled, t("Use this player for the default Spotify account", "Diesen Lautsprecher für das Spotify-Standardkonto verwenden"));
+    label.className = "toggle";
+    const accounts = this.accountPicker(entity, {
+      username: config?.username,
+      title: t("Default Spotify account", "Spotify-Standardkonto"),
+      enabled,
+      payload: () => ({ operation: "accounts" }),
+      refreshLabel: t("Refresh accounts", "Konten aktualisieren"),
+    });
     const presets = this.presets("spotify", config?.presets);
     const panel = el("fieldset",
       el("p", t("Choose a Music Assistant user with access to one Spotify source. Add a Spotify preset or a library favorite above.",
         "Music Assistant-Benutzer mit Zugriff auf eine Spotify-Quelle wählen. Spotify-Favorit oder oben Bibliotheksfavorit hinzufügen.")),
-      box("grid compact", el("label", t("Default Spotify account", "Spotify-Standardkonto"), user),
-        button(t("Refresh accounts", "Konten aktualisieren"), discover)), helper, presets);
+      accounts.node, presets);
     panel.className = "stack";
     const show = () => { panel.disabled = panel.hidden = !enabled.checked; };
     show();
     enabled.onchange = () => {
       show();
-      if (enabled.checked) discover();
-    };
-    entity.onchange = () => {
-      user.value = "";
-      if (enabled.checked) discover();
+      if (enabled.checked) accounts.discover();
     };
     row.append(label, panel);
     row.hasSpotifyPresets = () => enabled.checked && presets.hasItems();
-    row.spotify = () => enabled.checked ? { username: user.value, player: name.value, presets: presets.read() } : null;
+    row.spotifyUsername = () => enabled.checked ? accounts.user.value : "";
+    row.spotify = () => enabled.checked ? { username: accounts.user.value, player: name.value, presets: presets.read() } : null;
   }
+
+  musicLibrary(row, entity, name, config) {
+    const t = this.t;
+    const enabled = input("", { type: "checkbox", required: false, checked: !!config });
+    const label = el("label", enabled, t("Enable music search and favorites", "Musiksuche und Favoriten freigeben"));
+    label.className = "toggle";
+    const source = select([
+      ["library", t("Music Assistant profile", "Music-Assistant-Profil")],
+      ["spotify", t("Spotify only", "Nur Spotify")],
+    ], config?.spotify ? "spotify" : "library");
+    const accounts = this.accountPicker(entity, {
+      username: config?.username,
+      title: t("Account for search and favorites", "Konto für Suche und Favoriten"),
+      enabled,
+      payload: () => ({ operation: "music_accounts", spotify: source.value === "spotify" }),
+      refreshLabel: t("Refresh library accounts", "Bibliothekskonten aktualisieren"),
+      suggested: row.spotifyUsername,
+    });
+    const panel = el("fieldset",
+      el("p", t("Guests can browse this profile’s favorites and play search results. In Music Assistant, restrict the profile to this speaker and the chosen music sources.",
+        "Gäste können die Favoriten des Profils sehen und Suchergebnisse abspielen. Beschränke das Profil in Music Assistant auf diesen Lautsprecher und die gewünschten Musikquellen.")),
+      el("label", t("Music source", "Musikquelle"), source), accounts.node);
+    panel.className = "stack";
+    const show = () => { panel.disabled = panel.hidden = !enabled.checked; };
+    show();
+    enabled.onchange = () => {
+      show();
+      if (enabled.checked) accounts.discover();
+    };
+    source.onchange = accounts.discover;
+    row.append(label, panel);
+    row.musicLibrary = () => enabled.checked ? {
+      player: name.value, username: accounts.user.value, spotify: source.value === "spotify",
+    } : null;
+  }
+
 }
 
 if (!customElements.get("restricted-dashboard-editor")) {

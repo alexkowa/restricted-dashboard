@@ -1079,3 +1079,130 @@ async def test_editor_accepts_room_larger_than_guest_request_limit(dashboard_ser
     )
     assert rejected.status == 400
     assert await rejected.json() == {"error": "request_too_large"}
+
+
+async def test_music_library_requires_session_and_csrf(dashboard_server, monkeypatch):
+    """Scope library requests to the paired browser and the configured room."""
+    server = dashboard_server
+    snapshot = await server.editor_snapshot()
+    room = snapshot["dashboards"]["room"]
+    room["players"]["speaker"] = {
+        "entity_id": "media_player.test_speaker",
+        "provider": "music_assistant",
+        "actions": ["play", "pause"],
+    }
+    room["music_library"] = {
+        "player": "speaker",
+        "username": "private_test_profile",
+        "spotify": True,
+    }
+    assert (await server.edit(snapshot, "update", "room", room)).status == 200
+    query = {"operation": "search", "query": "example"}
+    assert (await server.post("room", "music", query)).status == 401
+    assert (await server.pair("room")).status == 200
+    state = await (await server.get("room")).json()
+    assert state["music_library"] == {
+        "player": "speaker",
+        "available": False,
+        "spotify": True,
+    }
+    assert "private_test_profile" not in str(state)
+    assert "music_library" not in await (await server.get("guest")).json()
+
+    reached = []
+
+    async def lookup(_self, hass, dashboard, payload, *, session, authorize):
+        assert hass is server.hass and authorize()
+        assert dashboard.music_library.username == "private_test_profile"
+        assert payload == query
+        reached.append(session)
+        return {"items": [{"id": "test-item", "title": "Sample", "type": "track"}]}
+
+    monkeypatch.setattr(views.MusicLibrary, "async_request", lookup)
+    csrf = state["csrf_token"]
+    assert (await server.post("room", "music", query)).status == 403
+    assert (await server.post("other", "music", query, csrf=csrf)).status == 401
+    assert (
+        await server.post("room", "music", query, csrf=csrf, Origin=_OTHER_ORIGIN)
+    ).status == 403
+    assert not reached
+    found = await server.post("room", "music", query, csrf=csrf)
+    assert found.status == 200 and found.headers["Cache-Control"] == "no-store"
+    assert (await found.json())["items"][0]["id"] == "test-item"
+    assert reached == [csrf]
+    assert (
+        await server.post(
+            "room", "admin/revoke", Authorization=f"Bearer {server.admin_token}"
+        )
+    ).status == 200
+    assert (await server.post("room", "music", query, csrf=csrf)).status == 401
+
+
+async def test_music_account_discovery_is_admin_only(dashboard_server, monkeypatch):
+    """Discover candidates without exposing another room's source or username."""
+    server = dashboard_server
+
+    async def accounts(hass, entity_id, *, spotify):
+        assert hass is server.hass
+        assert entity_id == "media_player.test_speaker" and spotify is True
+        return {"music_test": "Spotify test source"}
+
+    monkeypatch.setattr(views, "async_music_accounts", accounts)
+    body = {
+        "operation": "music_accounts",
+        "entity_id": "media_player.test_speaker",
+        "spotify": True,
+    }
+    assert (await server.post("admin", "config", body)).status == 401
+    assert (
+        await server.post(
+            "admin", "config", body, Authorization=f"Bearer {server.user_token}"
+        )
+    ).status == 403
+    admin = {"Authorization": f"Bearer {server.admin_token}"}
+    assert (
+        await server.post("admin", "config", {**body, "spotify": "true"}, **admin)
+    ).status == 400
+    result = await server.post("admin", "config", body, **admin)
+    assert result.status == 200
+    assert await result.json() == {"accounts": {"music_test": "Spotify test source"}}
+
+
+def test_music_library_requires_approved_output_and_consistent_profile():
+    config = _server_config()
+    room = config["dashboards"]["room"]
+    player = {
+        "entity_id": "media_player.test_speaker",
+        "provider": "music_assistant",
+        "actions": ["play", "pause", "play_spotify"],
+    }
+    room["players"] = {"speaker": player}
+    room["spotify"] = {
+        "player": "speaker",
+        "username": "room_profile",
+        "presets": {
+            "test": {"uri": "spotify:playlist:" + "0" * 22, "title": "Sample playlist"}
+        },
+    }
+    library = {"player": "speaker", "username": "room_profile", "spotify": True}
+    room["music_library"] = library
+    settings = parse_config(config)
+    assert settings.dashboards["room"].music_library.username == "room_profile"
+    assert settings.dashboards["other"].music_library is None
+    for changes in (
+        {"player": "unknown"},
+        {"username": "other_profile"},
+        {"spotify": "true"},
+        {"extra": "not permitted"},
+    ):
+        room["music_library"] = {**library, **changes}
+        with pytest.raises(validation.Invalid):
+            parse_config(config)
+
+    room["music_library"] = library
+    del room["spotify"]
+    room["players"] = {"speaker": {**player, "actions": ["play"]}}
+    assert parse_config(config).dashboards["room"].music_library.spotify is True
+    room["players"]["speaker"]["provider"] = "sonos"
+    with pytest.raises(validation.Invalid):
+        parse_config(config)

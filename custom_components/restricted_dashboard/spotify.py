@@ -9,7 +9,7 @@ from typing import Any
 import probatio as validation
 from homeassistant.core import HomeAssistant
 
-from .config import Player, _validate_alias, _validate_title
+from .config import Player, _validate_alias, _validate_title, validate_music_username
 from .music_assistant import music_assistant_target
 
 _ITEM = r"(track|album|playlist)"
@@ -41,18 +41,6 @@ class Spotify:
     presets: dict[str, SpotifyPreset]
 
 
-def _username(value: object) -> str:
-    # MA treats an empty string as an instruction to use the calling account.
-    if (
-        not isinstance(value, str)
-        or not 1 <= len(value) <= 120
-        or not value.isprintable()
-        or value != value.strip()
-    ):
-        raise validation.Invalid("expected a Music Assistant username")
-    return value
-
-
 def _uri(value: object) -> str:
     """Normalize share links and Spotify URIs without fetching or storing the link."""
     if isinstance(value, str):
@@ -64,7 +52,7 @@ def _uri(value: object) -> str:
 
 _SPOTIFY_SCHEMA = validation.Schema(
     {
-        validation.Required("username"): _username,
+        validation.Required("username"): validate_music_username,
         validation.Required("player"): _validate_alias,
         validation.Optional("presets", default=dict): {
             _validate_alias: {
@@ -142,7 +130,7 @@ def _eligible_accounts(
         if len(spotify) != 1 or spotify[0].available is not True:
             continue
         try:
-            accounts[_username(user.username)] = spotify[0].name
+            accounts[validate_music_username(user.username)] = spotify[0].name
         except validation.Invalid:
             continue
     return accounts

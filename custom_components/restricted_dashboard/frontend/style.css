@@ -184,3 +184,66 @@ button[type="submit"] { margin-top: .25rem; }
   z-index: 1;
   margin-bottom: 1.25rem;
 }
+
+.library-player { grid-column: 1 / -1; }
+
+.music-browser {
+  display: grid;
+  min-width: 0;
+  gap: .85rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--edge);
+}
+
+.music-browser h4 { margin: 0; font-size: 1.15rem; }
+.music-modes { display: flex; flex-wrap: wrap; gap: .5rem; }
+.music-modes button { flex: 1 1 8rem; }
+.music-modes button[aria-pressed="true"]:not(:disabled) {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.music-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: .25rem .5rem;
+}
+
+.music-form label { grid-column: 1 / -1; font-weight: 650; }
+.music-form button { margin: 0; }
+.music-form input, .music-form select {
+  min-width: 0;
+  width: 100%;
+  min-height: 3rem;
+  padding: .5rem .65rem;
+  border: 1px solid #80968b;
+  border-radius: .6rem;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+}
+
+.music-form input:disabled, .music-form select:disabled { background: #f2f4f2; color: #617169; }
+.music-feedback { color: var(--muted); }
+.music-feedback:empty { position: absolute; }
+.music-results {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--edge);
+  border-radius: .75rem;
+  background: #f7faf7;
+}
+.music-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .65rem;
+  padding: .6rem .65rem;
+}
+.music-result + .music-result { border-top: 1px solid var(--edge); }
+.music-result .track-artist { font-size: .875rem; }
+.music-result-play { min-height: 2.75rem; background: var(--surface); }
+.music-more { justify-self: center; }

@@ -16,6 +16,10 @@
   let coverState = "open";
   let musicSolo = true;
   const actions = [];
+  const libraryRequests = [];
+  const libraryTitle = "<i>Beispieltitel</i>";
+  let releaseSlowSearch;
+  const slowSearch = new Promise((resolve) => { releaseSlowSearch = resolve; });
 
   function check(condition, message) {
     if (!condition) {
@@ -47,6 +51,7 @@
       language: "de",
       access_mode: "paired",
       csrf_token: "paired-test-token",
+      music_library: { player: "desk", available: musicSolo, spotify: true },
       lights: {
         main: { available: true, on: lightOn, brightness, configured_actions: lightActions, actions: lightActions },
       },
@@ -115,6 +120,33 @@
       paired = false;
       return Object.keys(body).length === 0 ? json(200, {}) : json(400, { error: "invalid_json" });
     }
+    if (path.endsWith("/music")) {
+      libraryRequests.push(body);
+      if (body.operation === "search") {
+        if (body.query === "Frühere Suche") {
+          await slowSearch;
+          return json(200, { items: [{ id: "old-result", title: "Älterer Treffer", type: "track" }] });
+        }
+        if (body.query === "Ohne Treffer") {
+          return json(200, { items: [] });
+        }
+        return json(200, {
+          items: [{ id: "opaque-track", title: libraryTitle, artist: "Beispielband", type: "track" }],
+        });
+      }
+      if (body.operation === "favorites") {
+        if (body.media_type === "playlist") {
+          const playlist = { id: "opaque-playlist", title: "Beispielplaylist", type: "playlist" };
+          return json(200, body.offset === 20
+            ? { items: [playlist, { id: "opaque-playlist-2", title: "Zweite Playlist", type: "playlist" }] }
+            : { items: [playlist], next_offset: 20 });
+        }
+        return json(200, { items: [{ id: "expired-token", title: "Beispielfavorit", type: "track" }] });
+      }
+      return body.item === "expired-token"
+        ? json(409, { error: "music_item_expired" })
+        : json(200, {});
+    }
     actions.push(body);
     if (body.action === "volume_set") {
       volume = body.value;
@@ -139,6 +171,8 @@
   await page.getByRole("heading", { name: "Connect this device" }).waitFor();
   check(await page.locator("html").getAttribute("lang") === "en", "The pairing screen should use the browser language.");
   check(await page.getByRole("heading", { name: "Testzimmer" }).count() === 0, "Pairing must not show the dashboard title.");
+  check(await page.getByRole("heading", { name: "Musikbibliothek" }).count() === 0,
+    "Pairing should keep the music library private.");
 
   const code = page.getByLabel("Pairing code");
   const connect = page.getByRole("button", { name: "Connect", exact: true });
@@ -207,6 +241,58 @@
   const musicSent = waitForAction("desk", "play_favorite");
   await page.getByRole("button", { name: "Zimmermusik · desk" }).click();
   await musicSent;
+  const library = page.getByRole("region", { name: "Musikbibliothek" });
+  await library.waitFor();
+  equal(libraryRequests, [], "The music library must load only on user request.");
+  const search = library.getByRole("searchbox", { name: "Titel, Album oder Playlist" });
+  const submitSearch = library.getByRole("button", { name: "Suchen", exact: true }).last();
+  const slowRequest = page.waitForRequest((request) => request.url().endsWith("/music") &&
+    request.postDataJSON().query === "Frühere Suche");
+  await search.fill("Frühere Suche");
+  await submitSearch.click();
+  await slowRequest;
+  await search.fill("  Beispielband  ");
+  await submitSearch.click();
+  await library.getByText(libraryTitle, { exact: true }).waitFor();
+  const slowResponse = page.waitForResponse((response) => response.url().endsWith("/music") &&
+    response.request().postDataJSON().query === "Frühere Suche");
+  releaseSlowSearch();
+  await (await slowResponse).finished();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  check(!await library.getByText("Älterer Treffer").count(), "Late searches must not replace newer results.");
+  check(!await library.getByText(libraryTitle, { exact: true }).locator("i").count(),
+    "Search titles must render as text.");
+  const musicTrack = library.getByRole("button", { name: libraryTitle + " abspielen", exact: true });
+  await musicTrack.click();
+  await library.getByText(libraryTitle + " wurde gestartet.", { exact: true }).waitFor();
+  check((await search.inputValue()).trim() === "Beispielband", "The search input must survive state refresh.");
+  await search.fill("Ohne Treffer");
+  await submitSearch.click();
+  await library.getByText("Keine passende Musik gefunden.", { exact: true }).waitFor();
+  await library.getByRole("button", { name: "Spotify-Favoriten", exact: true }).click();
+  await library.getByRole("button", { name: "Beispielfavorit abspielen", exact: true }).click();
+  await library.getByText("Dieses Ergebnis ist abgelaufen. Suche erneut oder lade die Favoriten neu.", { exact: true }).waitFor();
+  await library.getByLabel("Anzeigen").selectOption("playlist");
+  const loadMore = library.getByRole("button", { name: "Mehr anzeigen", exact: true });
+  await loadMore.click();
+  await library.getByRole("button", { name: "Zweite Playlist abspielen", exact: true }).click();
+  await library.getByText("Zweite Playlist wurde gestartet.", { exact: true }).waitFor();
+  check(await library.getByText("Beispielplaylist", { exact: true }).count() === 1,
+    "Favorite pagination must append new results and deduplicate prior entries.");
+  check(!await loadMore.isVisible(), "Load more should disappear at the end of the library.");
+  check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    "Music results must fit a 360 pixel viewport.");
+  equal(libraryRequests, [
+    { operation: "search", query: "Frühere Suche" },
+    { operation: "search", query: "Beispielband" },
+    { operation: "play", item: "opaque-track" },
+    { operation: "search", query: "Ohne Treffer" },
+    { operation: "favorites", media_type: "track" },
+    { operation: "play", item: "expired-token" },
+    { operation: "favorites", media_type: "playlist" },
+    { operation: "favorites", media_type: "playlist", offset: 20 },
+    { operation: "play", item: "opaque-playlist-2" },
+  ], "Music library requests should contain only the query, type or an opaque item token.");
   const routineSent = waitForAction("bedtime", "run");
   await page.getByRole("button", { name: "Starten · bedtime" }).click();
   await routineSent;
@@ -231,10 +317,14 @@
   await musicVolume.waitFor();
   check(await musicVolume.isDisabled(), "The client must respect disabled Music Assistant volume.");
   check(await preset.isDisabled(), "Spotify playback must follow the player availability.");
+  check(await library.getByRole("searchbox").isDisabled(), "The library must block requests for offline speakers.");
+  check(!await library.getByText("Beispielplaylist", { exact: true }).count(),
+    "The library must clear results when the speaker is unavailable.");
   check(await page.getByRole("button", { name: "Zimmermusik · desk" }).isDisabled(),
     "The client must respect disabled Music Assistant playback.");
   await page.getByRole("button", { name: "Abmelden" }).click();
   await page.getByRole("heading", { name: "Dieses Gerät verbinden" }).waitFor();
   check(await page.getByText(metadata, { exact: true }).count() === 0, "Signing out must clear private state from the page.");
-  return "Passed pairing, localization, CSP and Origin, safe rendering, mobile controls, shades, media, scripts and sign-out.";
+  check(!await library.count(), "Signing out must clear the music library.");
+  return "Passed pairing, localization, CSP and Origin, safe rendering, mobile controls, shades, music search, playlist and favorites controls, scripts and sign-out.";
 })

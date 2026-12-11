@@ -243,7 +243,7 @@ def state_snapshot(hass: HomeAssistant, dashboard: Dashboard) -> dict[str, Any]:
         players[spotify.player]["spotify_presets"] = {
             alias: {"title": preset.title} for alias, preset in spotify.presets.items()
         }
-    return {
+    result = {
         "title": dashboard.title,
         "language": dashboard.language,
         "lights": {
@@ -260,3 +260,10 @@ def state_snapshot(hass: HomeAssistant, dashboard: Dashboard) -> dict[str, Any]:
             for alias, script in dashboard.scripts.items()
         },
     }
+    if library := dashboard.music_library:
+        result["music_library"] = {
+            "player": library.player,
+            "available": players[library.player]["available"],
+            "spotify": library.spotify,
+        }
+    return result

@@ -43,6 +43,10 @@
       const body = request.postDataJSON();
       if (path.endsWith("/admin/pair")) return route.fulfill({json:{code:"ABCD12345678",expires_in:300}});
       if (path.endsWith("/admin/revoke")) return route.fulfill({json:{}});
+      if (body.operation === "music_accounts") {
+        check(body.entity_id === "media_player.room", "Wrong library account lookup scope");
+        return route.fulfill({json:{accounts: body.spotify ? {child:"Room Spotify"} : {child:"Local music"}}});
+      }
       if (body.operation === "accounts") {
         check(body.entity_id === "media_player.room", "Wrong account lookup scope");
         return route.fulfill({json:{accounts: {child:"Room Spotify", guest:"Guest Spotify"}}});
@@ -86,6 +90,9 @@
   await button("Add Spotify preset").click();
   await field("Button title").nth(1).fill("Morning");
   await field("Spotify URI or link").fill("spotify:playlist:0000000000000000000000");
+  await field("Enable music search and favorites").check();
+  await dropdown("Music source").selectOption("spotify");
+  await dropdown("Account for search and favorites").selectOption("child");
   await button("Add shade").click();
   await dropdown("Overkiz").selectOption("cover.east");
   await field("Position").check();
@@ -97,6 +104,7 @@
   check(saved.players.sonos.max_volume === 0.27 && saved.players.room.provider === "music_assistant", "Incorrect player setup");
   check(saved.players.room.favorites.library.media_content_id === "123" && saved.players.room.actions.includes("play_favorite"), "Favorite not authorized");
   check(saved.spotify.username === "child" && saved.spotify.player === "room" && saved.spotify.presets.morning && saved.players.room.actions.includes("play_spotify"), "Incorrect Spotify mapping");
+  check(saved.music_library.player === "room" && saved.music_library.username === "child" && saved.music_library.spotify === true, "Music library scope missing");
   check(saved.covers.east.actions.includes("set_cover_position") && saved.scripts.bedtime === "script.bedtime", "Missing shade or script");
   check(Object.keys(saved.lights).length === 2 && !saved.lights.bedside.actions.includes("set_brightness"), "Light permissions mixed");
   await button("Pair device").click();
@@ -109,6 +117,8 @@
   check(await dropdown("Default Spotify account").inputValue() === "child", "Default account failed to reload");
   check(await page.locator("main b").count() === 0, "Injected entity label HTML");
   check(await page.locator("main").evaluate(node => node.scrollWidth <= node.clientWidth), "Horizontal scrolling on mobile");
+  check(await dropdown("Music source").inputValue() === "spotify", "Music search mode failed to reload");
+  check(await dropdown("Account for search and favorites").inputValue() === "child", "Music library account failed to reload");
   await field("Dashboard title").fill("Quiet room");
   await button("Save dashboard").click();
   await button("Edit").waitFor();
@@ -123,5 +133,5 @@
   await button("Dashboard speichern").click();
   await page.getByText("Mindestens ein Bedienelement hinzufügen.").waitFor();
   check(writes.length === 3 && errors.length === 0, "Invalid requests or script errors " + errors);
-  return "Passed admin create, edit, delete, pairing, revocation, MA account discovery, presets, two lights, shade, script, German and mobile.";
+  return "Passed admin create, edit, delete, pairing, revocation, MA account discovery, music search configuration, presets, two lights, shade, script, German and mobile.";
 })

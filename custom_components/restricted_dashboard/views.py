@@ -32,6 +32,7 @@ from .const import (
     SHELL_PATH,
 )
 from .editor import DashboardEditor, StaleRevision
+from .music_library import MusicLibrary, async_music_accounts
 from .permissions import state_snapshot
 from .spotify import async_spotify_accounts
 
@@ -365,15 +366,29 @@ class DashboardStateView(DashboardView):
 class DashboardMutationView(DashboardView):
     """Exchange credentials, execute scoped actions, or log out."""
 
-    url = f"{API_PATH}/{{dashboard_id}}/{{operation:pair|action|logout}}"
+    url = f"{API_PATH}/{{dashboard_id}}/{{operation:pair|action|logout|music}}"
     name = "restricted_dashboard:mutation"
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        settings: Settings,
+        credentials: CredentialStore,
+        html: bytes,
+    ) -> None:
+        super().__init__(hass, settings, credentials, html)
+        self.library = MusicLibrary()
 
     @_safe_errors
     async def post(
         self, request: web.Request, dashboard_id: str, operation: str
     ) -> web.Response:
         client, origin = self._boundary(request)
-        self._allow("pair_ip" if operation == "pair" else "mutation_ip", client)
+        ip_budget = {
+            "pair": "pair_ip",
+            "music": "music_ip",
+        }.get(operation, "mutation_ip")
+        self._allow(ip_budget, client)
         dashboard = self._dashboard(dashboard_id, origin)
         paired = dashboard is None or dashboard.access_mode == "paired"
 
@@ -391,13 +406,15 @@ class DashboardMutationView(DashboardView):
         if dashboard is None or (paired and digest is None):
             raise self._pairing_required(dashboard_id, origin, client)
         if digest is not None:
-            self._allow("mutation_session", digest)
+            self._allow(
+                "music_session" if operation == "music" else "mutation_session",
+                digest,
+            )
         purpose, key = (
             ("session", digest.hex()) if digest is not None else ("local", client)
         )
-        self._check_csrf(
-            request, self.credentials.csrf_token(purpose, dashboard_id, origin, key)
-        )
+        proof = self.credentials.csrf_token(purpose, dashboard_id, origin, key)
+        self._check_csrf(request, proof)
 
         def still_authorized() -> bool:
             return (
@@ -429,6 +446,14 @@ class DashboardMutationView(DashboardView):
                 samesite="Strict",
             )
             return response
+
+        if operation == "music":
+            result = await self.library.async_request(
+                self.hass, dashboard, payload, session=proof, authorize=still_authorized
+            )
+            if not still_authorized():
+                raise self._pairing_required(dashboard_id, origin, client)
+            return _json(result)
 
         await async_execute_action(
             self.hass, dashboard, payload, authorize=still_authorized
@@ -545,16 +570,28 @@ class DashboardEditorView(AdminView):
         payload = await _json_body(request, self.max_body_size)
         if self.credentials.closed:
             raise RequestError(503, "unavailable")
-        if payload.get("operation") == "accounts":
+        if (operation := payload.get("operation")) in ("accounts", "music_accounts"):
             entity = payload.get("entity_id")
+            fields = {"operation", "entity_id"}
+            if operation == "music_accounts":
+                fields.add("spotify")
             if (
-                payload.keys() != {"operation", "entity_id"}
+                payload.keys() != fields
                 or not isinstance(entity, str)
                 or not entity.startswith("media_player.")
                 or not valid_entity_id(entity)
+                or (
+                    operation == "music_accounts"
+                    and type(payload["spotify"]) is not bool
+                )
             ):
                 raise RequestError(400, "invalid_request")
-            accounts = await async_spotify_accounts(self.hass, entity)
+            if operation == "music_accounts":
+                accounts = await async_music_accounts(
+                    self.hass, entity, spotify=payload["spotify"]
+                )
+            else:
+                accounts = await async_spotify_accounts(self.hass, entity)
             if self.credentials.closed:
                 raise RequestError(503, "unavailable")
             return _json({"accounts": accounts})

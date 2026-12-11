@@ -149,6 +149,8 @@ function requestMessage(error) {
     session_limit: "sessionLimit",
     player_grouped: "groupedPlayer",
     action_unsupported: "unsupportedAction",
+    music_unavailable: "musicUnavailable",
+    music_item_expired: "musicItemExpired",
   }[error.data?.error];
   const statusKey = {
     400: "invalidRequest",
@@ -381,7 +383,272 @@ function percent(value) {
   return new Intl.NumberFormat(language, { style: "percent", maximumFractionDigits: 2 }).format(value / 100);
 }
 
-function card(group, alias, config) {
+function musicBrowser(config) {
+  const element = textElement("section", "", "music-browser");
+  const heading = textElement("h4", message("musicLibrary"));
+  heading.id = "music-library-heading";
+  element.setAttribute("aria-labelledby", heading.id);
+
+  const search = textElement("button", message("musicSearch"));
+  search.type = "button";
+  search.setAttribute("aria-controls", "music-search-form");
+  const favorites = textElement("button", message(config.spotify ? "spotifyFavorites" : "musicFavorites"));
+  favorites.type = "button";
+  favorites.setAttribute("aria-controls", "music-favorites-form");
+  const modes = textElement("div", "", "music-modes");
+  modes.append(search, favorites);
+
+  const searchForm = textElement("form", "", "music-form");
+  searchForm.id = "music-search-form";
+  const label = textElement("label", message("musicQuery"));
+  label.htmlFor = "music-query";
+  const query = document.createElement("input");
+  query.id = label.htmlFor;
+  query.type = "search";
+  query.minLength = 2;
+  query.maxLength = 80;
+  query.required = true;
+  query.autocomplete = "off";
+  query.enterKeyHint = "search";
+  const submit = textElement("button", message("musicSearch"), "primary");
+  submit.type = "submit";
+  searchForm.append(label, query, submit);
+
+  const filters = textElement("form", "", "music-form");
+  filters.id = "music-favorites-form";
+  const typeLabel = textElement("label", message("musicMediaType"));
+  typeLabel.htmlFor = "music-favorites-kind";
+  const type = document.createElement("select");
+  type.id = typeLabel.htmlFor;
+  const kinds = ["track", "album", "playlist"];
+  for (const kind of kinds) {
+    type.add(new Option(message("music_" + kind + "s"), kind));
+  }
+  const reload = textElement("button", message("musicReload"));
+  reload.type = "submit";
+  filters.append(typeLabel, type, reload);
+
+  const unavailable = textElement("p", message("musicUnavailable"), "muted");
+  const status = textElement("p", "", "music-feedback");
+  status.setAttribute("role", "status");
+  const results = textElement("ul", "", "music-results");
+  results.setAttribute("aria-label", message("musicResults"));
+  results.setAttribute("role", "list");
+  results.hidden = true;
+  const more = textElement("button", message("musicMore"), "secondary music-more");
+  more.type = "button";
+  more.hidden = true;
+  element.append(heading, modes, searchForm, filters, unavailable, status, results, more);
+
+  let mode = "search";
+  let requestVersion = 0;
+  let previousProof;
+  let available = false;
+  let playing = false;
+  let pending;
+  let selected;
+  let nextOffset;
+  const shown = new Set();
+
+  function setStatus(key, title) {
+    status.textContent = key ? message(key).replace("{title}", () => title) : "";
+  }
+
+  function updateControls() {
+    search.setAttribute("aria-pressed", String(mode === "search"));
+    favorites.setAttribute("aria-pressed", String(mode === "favorites"));
+    searchForm.hidden = mode !== "search";
+    filters.hidden = mode !== "favorites";
+    unavailable.hidden = available;
+    more.hidden = !available || mode !== "favorites" || nextOffset === undefined;
+    more.disabled = !available || playing || pending !== undefined;
+    for (const control of [search, favorites, query, submit, type, reload]) {
+      control.disabled = !available || playing;
+    }
+    for (const button of results.querySelectorAll("button")) {
+      button.disabled = !available || playing || pending !== undefined;
+    }
+  }
+
+  function clearResults() {
+    requestVersion += 1;
+    pending = undefined;
+    selected = undefined;
+    nextOffset = undefined;
+    shown.clear();
+    playing = false;
+    results.replaceChildren();
+    results.hidden = true;
+    setStatus();
+  }
+
+  function drawItems(items) {
+    const rows = [];
+    for (const item of items) {
+      if (typeof item?.id !== "string" || shown.has(item.id)
+          || typeof item.title !== "string" || !kinds.includes(item.type)) {
+        continue;
+      }
+      shown.add(item.id);
+      const row = textElement("li", "", "music-result");
+      const details = textElement("div", "", "music-result-details");
+      const kind = message("music_" + item.type);
+      details.append(
+        textElement("p", item.title, "track-title"),
+        textElement("p", item.artist ? kind + " · " + item.artist : kind, "track-artist"),
+      );
+      const button = textElement("button", message("play"), "music-result-play");
+      button.type = "button";
+      button.setAttribute("aria-label", message("playPreset").replace("{title}", () => item.title));
+      button.addEventListener("click", () => void play(item));
+      row.append(details, button);
+      rows.push(row);
+    }
+    results.append(...rows);
+    results.hidden = shown.size === 0;
+    setStatus(shown.size ? undefined : nextOffset === undefined ? "musicEmpty" : "musicEmptyPage");
+    updateControls();
+  }
+
+  function canUseLibrary() {
+    return available && !!session && !signingOut && element.isConnected;
+  }
+
+  function isCurrent(generation, version) {
+    return canUseLibrary() && generation === sessionGeneration && version === requestVersion;
+  }
+
+  async function loadItems(body, append = false) {
+    if (!canUseLibrary() || playing) {
+      return;
+    }
+    const key = JSON.stringify(body);
+    if (pending === key) {
+      return;
+    }
+    if (!append) {
+      clearResults();
+    }
+    selected = body;
+    pending = key;
+    const generation = sessionGeneration;
+    const version = ++requestVersion;
+    setStatus("musicLoading");
+    updateControls();
+    try {
+      const response = await request("music", { body, token: session.csrf_token });
+      if (isCurrent(generation, version)) {
+        const offset = response.next_offset;
+        nextOffset = body.operation === "favorites" && Number.isSafeInteger(offset) && offset > (body.offset ?? 0)
+          ? offset : undefined;
+        drawItems(Array.isArray(response.items) ? response.items : []);
+      }
+    } catch (error) {
+      if (isCurrent(generation, version)) {
+        status.textContent = requestMessage(error);
+        if (error.status === 401) {
+          void refresh();
+        }
+      }
+    } finally {
+      if (isCurrent(generation, version)) {
+        pending = undefined;
+        updateControls();
+      }
+    }
+  }
+
+  async function play(item) {
+    if (!canUseLibrary() || playing || pending !== undefined) {
+      return;
+    }
+    const generation = sessionGeneration;
+    const version = requestVersion;
+    playing = true;
+    updateControls();
+    setStatus("musicStarting", item.title);
+    try {
+      await request("music", {
+        body: { operation: "play", item: item.id },
+        token: session.csrf_token,
+      });
+      if (isCurrent(generation, version)) {
+        setStatus("musicStarted", item.title);
+      }
+    } catch (error) {
+      if (isCurrent(generation, version)) {
+        status.textContent = requestMessage(error);
+      }
+    } finally {
+      if (isCurrent(generation, version)) {
+        playing = false;
+        updateControls();
+        await refresh();
+      }
+    }
+  }
+
+  function showFavorites() {
+    void loadItems({ operation: "favorites", media_type: type.value });
+  }
+
+  search.addEventListener("click", () => {
+    if (mode === "search" || playing) {
+      return;
+    }
+    mode = "search";
+    clearResults();
+    updateControls();
+    query.focus();
+  });
+  favorites.addEventListener("click", () => {
+    if (playing) {
+      return;
+    }
+    if (mode !== "favorites") {
+      mode = "favorites";
+      clearResults();
+      updateControls();
+    }
+    if (selected === undefined) {
+      showFavorites();
+    }
+  });
+  searchForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = query.value.trim();
+    if (text.length < query.minLength) {
+      setStatus("musicShortQuery");
+    } else {
+      void loadItems({ operation: "search", query: text });
+    }
+  });
+  filters.addEventListener("submit", (event) => {
+    event.preventDefault();
+    showFavorites();
+  });
+  type.addEventListener("change", showFavorites);
+  more.addEventListener("click", () => {
+    if (pending === undefined && nextOffset !== undefined) {
+      void loadItems({ operation: "favorites", media_type: type.value, offset: nextOffset }, true);
+    }
+  });
+
+  return {
+    element,
+    update(next) {
+      const nextAvailable = next?.available === true && !signingOut;
+      if (previousProof !== session?.csrf_token || (available && !nextAvailable)) {
+        clearResults();
+      }
+      available = nextAvailable;
+      previousProof = session?.csrf_token;
+      updateControls();
+    },
+  };
+}
+
+function card(group, alias, config, libraryConfig) {
   const name = alias.replace(/[_-]+/g, " ");
   const element = textElement("article", "", "card");
   const header = textElement("header", "", "card-header");
@@ -452,11 +719,18 @@ function card(group, alias, config) {
     element.append(section);
   }
 
+  const library = libraryConfig ? musicBrowser(libraryConfig) : undefined;
+  if (library) {
+    element.classList.add("library-player");
+    element.append(library.element);
+  }
+
   return {
     element,
     group,
     alias,
-    update(device) {
+    update(device, libraryState) {
+      library?.update(libraryState);
       let state = device.available ? "available" : "unavailable";
       if (device.available && group === "lights") {
         state = device.on ? "lightOn" : "lightOff";
@@ -495,12 +769,16 @@ function card(group, alias, config) {
 }
 
 function render(snapshot) {
-  const nextLayout = JSON.stringify([language, groups.map((group) => Object.entries(snapshot[group] ?? {}).map(
-    ([alias, device]) => [
-      alias, device.configured_actions ?? device.actions, device.provider, device.max_volume,
-      device.favorites, device.spotify_presets,
-    ],
-  ))]);
+  const library = snapshot.music_library;
+  const nextLayout = JSON.stringify([
+    language, library?.player, library?.spotify,
+    groups.map((group) => Object.entries(snapshot[group] ?? {}).map(
+      ([alias, device]) => [
+        alias, device.configured_actions ?? device.actions, device.provider, device.max_volume,
+        device.favorites, device.spotify_presets,
+      ],
+    )),
+  ]);
   if (layout !== nextLayout) {
     layout = nextLayout;
     const content = document.createDocumentFragment();
@@ -514,7 +792,7 @@ function render(snapshot) {
       const grid = textElement("div", "", "device-grid");
       section.append(textElement("h2", message(group)), grid);
       for (const [alias, config] of entries) {
-        const control = card(group, alias, config);
+        const control = card(group, alias, config, group === "players" && library?.player === alias ? library : undefined);
         cards.push(control);
         grid.append(control.element);
       }
@@ -526,7 +804,7 @@ function render(snapshot) {
     screenElements.ready.replaceChildren(content);
   }
   for (const control of cards) {
-    control.update(snapshot[control.group][control.alias]);
+    control.update(snapshot[control.group][control.alias], library);
   }
 }
 

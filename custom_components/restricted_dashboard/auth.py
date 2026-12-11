@@ -23,6 +23,8 @@ _RATE_LIMITS = {
     "state_session": 60,
     "mutation_ip": 120,
     "mutation_session": 60,
+    "music_ip": 40,
+    "music_session": 25,
     "pair_ip": 8,
     "pair_dashboard": 40,
     "admin_ip": 20,

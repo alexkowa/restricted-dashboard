@@ -89,6 +89,15 @@ class Script:
     actions: tuple[str, ...] = ("run",)
 
 
+@dataclass(frozen=True, slots=True)
+class MusicLibraryConfig:
+    """Optional access to one scoped Music Assistant profile and player."""
+
+    player: str
+    username: str
+    spotify: bool = False
+
+
 type Target = Light | Cover | Player | Script
 
 
@@ -104,6 +113,7 @@ class Dashboard:
     players: dict[str, Player]
     scripts: dict[str, Script]
     spotify: Spotify | None = None
+    music_library: MusicLibraryConfig | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +164,18 @@ def _validate_alias(value: object) -> str:
 def _validate_title(value: object) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > 120:
         raise validation.Invalid("expected a nonempty title of at most 120 characters")
+    return value
+
+
+def validate_music_username(value: object) -> str:
+    """Accept an exact Music Assistant username."""
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= 120
+        or not value.isprintable()
+        or value != value.strip()
+    ):
+        raise validation.Invalid("expected a Music Assistant username")
     return value
 
 
@@ -273,6 +295,11 @@ _DASHBOARD_SCHEMA = validation.Schema(
         validation.Optional("covers", default=dict): {_validate_alias: _COVER_SCHEMA},
         validation.Optional("players", default=dict): {_validate_alias: _PLAYER_SCHEMA},
         validation.Optional("spotify"): dict,
+        validation.Optional("music_library"): {
+            validation.Required("player"): _validate_alias,
+            validation.Required("username"): validate_music_username,
+            validation.Optional("spotify", default=False): bool,
+        },
         validation.Optional("scripts", default=dict): {
             _validate_alias: lambda value: _entity_id(value, "script")
         },
@@ -325,6 +352,25 @@ def _dashboard(values: dict) -> Dashboard:
         raise validation.Invalid("each dashboard requires at least one target")
     if len(aliases) != len(lights) + len(covers) + len(players) + len(scripts):
         raise validation.Invalid("target aliases must be unique within a dashboard")
+    spotify = parse_spotify(values.get("spotify"), players)
+    library = None
+    if music := values.get("music_library"):
+        library = MusicLibraryConfig(**music)
+        player = players.get(library.player)
+        if player is None or player.provider != "music_assistant":
+            raise validation.Invalid("music library requires a Music Assistant player")
+        if any(
+            key != library.player and other.entity_id == player.entity_id
+            for key, other in players.items()
+        ):
+            raise validation.Invalid("the music library player must have one alias")
+        if spotify and (spotify.player, spotify.username) != (
+            library.player,
+            library.username,
+        ):
+            raise validation.Invalid(
+                "music library and Spotify presets must use the same player and user"
+            )
     return Dashboard(
         values["title"],
         values["language"],
@@ -333,7 +379,8 @@ def _dashboard(values: dict) -> Dashboard:
         {alias: Cover(**cover) for alias, cover in covers.items()},
         players,
         {alias: Script(script) for alias, script in scripts.items()},
-        parse_spotify(values.get("spotify"), players),
+        spotify,
+        library,
     )
 
 
