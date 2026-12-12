@@ -18,6 +18,7 @@ from homeassistant.helpers.storage import Store
 from .auth import CredentialStore
 from .config import PLAYER_PROVIDERS, Dashboard, Settings, is_alias, parse_config
 from .const import DOMAIN
+from .kids import is_temperature
 from .permissions import SHADE_CLASSES
 
 
@@ -31,7 +32,7 @@ def _serialize(dashboard: Dashboard) -> dict:
     raw["scripts"] = {
         alias: script.entity_id for alias, script in dashboard.scripts.items()
     }
-    for optional in ("spotify", "music_library"):
+    for optional in ("spotify", "music_library", "kids"):
         if raw[optional] is None:
             del raw[optional]
     for group in ("lights", "players", "covers"):
@@ -50,9 +51,28 @@ def _fingerprint(dashboard: Dashboard) -> str:
 
 def _choices(hass: HomeAssistant) -> dict[str, list[dict[str, str]]]:
     """Only administrators receive entity IDs and registry-derived choices."""
-    choices = {key: [] for key in ("lights", "covers", "scripts", *PLAYER_PROVIDERS)}
-    for state in hass.states.async_all(["light", "cover", "media_player", "script"]):
-        if state.domain in ("light", "script"):
+    choices = {
+        key: []
+        for key in (
+            "lights",
+            "covers",
+            "scripts",
+            "weather",
+            "calendar",
+            "temperature",
+            *PLAYER_PROVIDERS,
+        )
+    }
+    for state in hass.states.async_all(
+        ["light", "cover", "media_player", "script", "weather", "sensor", "calendar"]
+    ):
+        if state.domain in ("weather", "calendar"):
+            key = state.domain
+        elif state.domain == "sensor":
+            if not is_temperature(state):
+                continue
+            key = "temperature"
+        elif state.domain in ("light", "script"):
             key = f"{state.domain}s"
         else:
             entry = er.async_get(hass).async_get(state.entity_id)

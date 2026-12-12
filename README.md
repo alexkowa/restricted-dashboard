@@ -35,6 +35,46 @@ Saves apply immediately. Changing or deleting a dashboard invalidates its outsta
 
 A dashboard defined in YAML can be edited or deleted from the panel. Its saved changes apply while the corresponding YAML definition stays the same. Editing or removing that definition in YAML and restarting discards that dashboard's saved override. A dashboard created entirely in the editor stays in storage until you delete it or define the same ID in YAML.
 
+### Kids · Tablet
+
+Choose **Kids · Tablet** (**Kinder · Tablet**) in a dashboard’s editor. Existing dashboards keep their standard layout until enabled. The tablet puts music beside room controls in landscape and above or below them in portrait. The dock stays accessible while scrolling. Turning the tablet preserves the player, open dialog and timers.
+
+1. Add the room’s lights, shade, player and any reviewed Home Assistant scripts using the normal permissions. Give devices short names for the tablet. For a native Sonos speaker, enable **Show Sonos Card** to see current artwork when the speaker is standalone and offers a supported image.
+2. Add Sonos or Music Assistant favorites or Spotify presets. Select **Pin to tablet** on each preferred item, choose a local illustration, set **Music** or **Story**, and order the pins. The first four pins appear on the shelf. With no pins the first four configured choices appear. **See all** includes the other approved choices, so remove items that must not be accessible. Pinning does not change permissions. Broader Music Assistant browsing is optional and uses the separately configured profile.
+3. Pick a theme, avatar and section order. For each script choose a picture and explain what will happen. The child confirms before running the script. For example, an existing reading script might set the reading lamp to 80%. Review the script itself and its effects before sharing it. A label does not create an automation.
+4. Optionally add a checklist, family note, weather entity, room temperature sensor or calendar. **Today** shows just these selected items. All guests can see the calendar’s current or next event title and start, so use a calendar suitable for everyone in the room. Daily forecasts depend on provider support and can appear after the first refresh.
+5. Check the schematic layout preview in both orientations. Save, then pair the tablet again. Tap the palette in the header to change appearance or sign out.
+
+**Playback and time**
+
+- The bottom bar controls the selected speaker within its allowed actions. Tap the cover for the full player. **Resume** uses the existing paused queue. It cannot restore a position after another controller replaces the queue. **Recent** lists up to 12 successful favorite or preset choices from this open dashboard. **Surprise me** chooses among playable favorites and presets on the selected speaker. These choices do not filter the contents of playlists or the existing queue.
+- Enable the **Sleep timer** for a player with pause permission. Pick 15, 30, 45 or 60 minutes. One timer runs per dashboard on its chosen speaker, including when the tablet sleeps. It targets the speaker even if the song changes. Tap the countdown to cancel or replace it. The timer checks access and output permissions again before pausing. Restarting Home Assistant, reloading the integration or losing the initiating grant cancels the pending action.
+- The **Tidy-up timer** counts down 5, 10 or 15 minutes on the tablet and never changes playback. Recent selections, theme overrides, checklist progress and this countdown stay in the open page and reset on reload. Checklist progress also resets at local midnight. Bedtime dimming uses the tablet’s clock until 06:00. It changes the display only and a child may switch it off.
+- The shade illustration is passive. Only the configured buttons and optional positioning slider send requests. The window shows the reported position when available. Choose **Stop** to interrupt motion on supported shades.
+
+**YAML example**
+
+Add the following optional block inside a dashboard. The example assumes an existing player alias `speaker` with an approved favorite `story`, an existing light `reading` and an existing script `bed`. Replace or remove those references as needed.
+
+```yaml
+kids:
+  theme: orbit
+  avatar: planet
+  sleep_timer: true
+  tidy_timer: true
+  bedtime: "19:30"
+  checklist: ["Pack schoolbag", "Brush teeth"]
+  family_note: "Swimming tomorrow"
+  order: [players, lights, covers, scripts]
+  labels: {reading: "Reading lamp", bed: "Good night"}
+  pins:
+    - {player: speaker, source: favorites, key: story, art: fox, kind: story}
+  routines:
+    bed: {art: bed, description: "Turn off the reading lamp and switch on the nightlight."}
+```
+
+Theme choices are `orbit`, `wald` and `beere`. Avatars are `planet`, `fox`, `whale` and `moon`. Use `favorites` or `spotify_presets` for the pin source, `story` or `music` for its kind and `fox`, `whale`, `moon`, `mountains`, `space` or `disco` for its illustration. Routine illustrations are `book`, `box` and `bed`. Up to 24 choices can have pins. Choose up to eight checklist entries. Optional `weather`, `temperature` and `calendar` settings take a weather entity, temperature sensor and calendar entity respectively.
+
 ### Music Assistant player
 
 The guest dashboard has a compact Music Assistant player with search, favorites, and the room speaker's queue. Enable it independently for each room.
@@ -62,7 +102,7 @@ The selected Music Assistant username applies to Spotify presets and library fav
 
 Add a native **Sonos** player in the dashboard editor, choose its allowed actions and enable **Show Sonos Card**. Save the dashboard and pair guest browsers again. The original open-source Sonos Card v10.12.0 runs locally in its own browser frame. [Sonos Card source and release](https://github.com/punxaphil/custom-sonos-card/releases/tag/v10.12.0)
 
-The card offers the approved playback and volume controls for the selected speaker. The dashboard continues to show configured favorites below the player. Grouping, device discovery and broader Home Assistant controls stay in the administrator interface. The standard Sonos controls appear if the card fails to load.
+The card offers the approved playback and volume controls for the selected speaker. For a standalone speaker, the card shows the current cover, album and playback progress when available. Open **Choose music** below the player for shared Sonos favorites. In the editor, use **Add favorite** with a Sonos favorite ID on that speaker. When you enable Music Assistant search and favorites, the picker also links to the dashboard’s **Music library**. Library playback uses its configured Music Assistant output. Grouping, device discovery and broader Home Assistant controls stay in the administrator interface. The standard Sonos controls appear if the card fails to load.
 
 ### Optional Overkiz sun shades
 
@@ -269,6 +309,7 @@ playwright-cli -s=restricted-dashboard-test open about:blank --browser=chrome
 playwright-cli -s=restricted-dashboard-test run-code --filename tests/frontend-browser.cjs
 playwright-cli -s=restricted-dashboard-test run-code --filename tests/editor-browser.cjs
 playwright-cli -s=restricted-dashboard-test run-code --filename tests/sonos-card-browser.cjs
+playwright-cli -s=restricted-dashboard-test run-code --filename tests/kids-browser.cjs
 playwright-cli -s=restricted-dashboard-test close
 ```
 

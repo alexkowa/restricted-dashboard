@@ -95,6 +95,11 @@
       language: language === "de" ? "de" : "en",
       name: shortText(name, 100),
       title: available ? shortText(state.title, 240) : "",
+      album: available ? shortText(state.album, 240) : "",
+      image: available && typeof state.image === "string" && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(state.image) ? state.image : undefined,
+      duration: available ? state.duration : undefined,
+      position: state.position,
+      updated: state.updated,
       artist: available ? shortText(state.artist, 240) : "",
       playback: available && ["playing", "paused", "idle"].includes(state.playback_state) ? state.playback_state : "idle",
       volume: available && numberInRange(state.volume) ? state.volume : 0,
@@ -120,7 +125,7 @@
   function setCardConfig(player) {
     const canVolume = player.actions.has("volume_set") && player.maxVolume > 0;
     const stopInsteadOfPause = !player.actions.has("pause") && player.actions.has("stop");
-    const key = [player.language, canVolume, stopInsteadOfPause, player.actions.has("previous_track"), player.actions.has("next_track")].join("|");
+    const key = [Boolean(player.image), player.language, canVolume, stopInsteadOfPause, player.actions.has("previous_track"), player.actions.has("next_track")].join("|");
     if (key === lastConfig) return;
     lastConfig = key;
     card.setConfig({
@@ -129,11 +134,11 @@
       entityId: entity,
       doNotRememberSelectedPlayer: true,
       sections: ["player"],
-      heightPercentage: canVolume ? 35 : 27.5,
+      heightPercentage: (canVolume ? 48 : 36) + (player.image ? 35 : 0),
       minWidth: 0,
       changeVolumeOnSlide: false,
       player: {
-        hideArtwork: true,
+        hideArtwork: !player.image,
         hideControlPowerButton: true,
         hideControlFavoriteButton: true,
         hideControlShuffleButton: true,
@@ -195,6 +200,11 @@
             supported_features: 0,
             media_title: player.title,
             media_artist: player.artist,
+            media_album_name: player.album,
+            entity_picture: player.image,
+            media_duration: player.duration,
+            media_position: player.position,
+            media_position_updated_at: player.updated || new Date().toISOString(),
             volume_level: player.volume,
           },
         },

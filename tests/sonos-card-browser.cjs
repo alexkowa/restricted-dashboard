@@ -63,17 +63,23 @@
       } });
     }
     if (path === "/api/restricted_dashboard/sonos-room/state") {
-      const available = ["play", "pause", "volume_set"];
+      const available = ["play", "pause", "volume_set", "play_favorite"];
       return route.fulfill({json: {
         title: "Test Room", language: "de", access_mode: "local_only", csrf_token: "test-guest-proof",
         players: {
           family_room: {
             available: true, provider: "sonos", sonos_card: true,
             actions: available, configured_actions: available, playback_state: guestPlayback,
+            album: "Guest Album", artwork: "cover1", duration: 180, position: 72,
+            favorites: { station: { title: "Morning radio" } },
             title: "Guest Track", artist: "Guest Artist", volume: guestVolume, max_volume: 0.3,
           },
         },
       }});
+    }
+    if (path.endsWith("/artwork")) {
+      check(route.request().postDataJSON().target === "family_room", "Wrong artwork alias");
+      return route.fulfill({ json: { image: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==" } });
     }
     if (path === "/api/restricted_dashboard/sonos-room/action") {
       const body = route.request().postDataJSON();
@@ -152,6 +158,10 @@
   check(!await ranger.isVisible(), "Denied volume must be hidden.");
   await page.goto(origin + "/restricted-dashboard/sonos-room");
   const guestFrame = page.frameLocator(".sonos-card-frame");
+  // The cover arrives separately and changes the upstream transport layout.
+  // Wait for that render before interacting with the playback controls.
+  await guestFrame.getByText("Guest Album", { exact: false }).waitFor();
+  await guestFrame.locator('.artwork[style*="iVBORw0KGgoAAAANSUhEUgAAAAEAAAA"]').waitFor();
   const guestRefresh = page.waitForResponse(response => response.url().endsWith("/state") && guestActions.length > 0);
   await guestFrame.getByRole("button", { name: "Pause", exact: true }).click();
   await guestRefresh;
@@ -164,6 +174,18 @@
     { proof: "test-guest-proof", body: { target: "family_room", action: "volume_set", value: 0.19 } },
   ]), "The guest shell must forward the active CSRF proof and alias to the authorized route.");
   check(!await page.locator(".sonos-fallback").isVisible(), "The built-in controls should be hidden when the bundled card loads.");
+  await guestFrame.locator("sonos-card").evaluate(async card => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const root = card.ownerDocument.documentElement;
+    if (root.scrollHeight > root.clientHeight + 1 || root.scrollWidth > root.clientWidth + 1) {
+      throw Error("Sonos frame overflow " + [root.scrollHeight, root.clientHeight, root.scrollWidth, root.clientWidth]);
+    }
+  });
+  await page.getByText("Musik auswählen", { exact: false }).click();
+  const favoriteRequest = page.waitForResponse(response => response.url().endsWith("/action"));
+  await page.getByRole("button", { name: "Morning radio · family room" }).click();
+  await favoriteRequest;
+  check(guestActions.at(-1).body.action === "play_favorite" && guestActions.at(-1).body.value === "station", "Wrong favorite");
   check(!pageErrors.length, "Unexpected errors: " + JSON.stringify(pageErrors));
   return "Passed original Sonos Card rendering, sandbox, capped volume, allowed actions, and guest shell integration.";
 })

@@ -105,10 +105,10 @@ button {
 }
 
 .controls button { flex: 1 1 auto; }
-button:not(:disabled):hover { background: var(--accent-soft); border-color: #77a88e; }
-button[aria-pressed="true"] { background: var(--accent-soft); border-color: #77a88e; }
+button:where(:not(.kids button)):not(:disabled):hover { background: var(--accent-soft); border-color: #77a88e; }
+button:where(:not(.kids button))[aria-pressed="true"] { background: var(--accent-soft); border-color: #77a88e; }
 button:active:not(:disabled) { transform: translateY(1px); }
-button:disabled { background: #f2f4f2; color: #617169; cursor: default; }
+button:where(:not(.kids button)):disabled { background: #f2f4f2; color: #617169; cursor: default; }
 .primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .primary:not(:disabled):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .secondary { background: var(--surface); justify-self: start; }
@@ -268,3 +268,23 @@ button[type="submit"] { margin-top: .25rem; }
   display: grid;
   gap: var(--gap, .75rem);
 }
+
+.sonos-player-card:has(.sonos-card-frame:not([hidden])) {
+  background: #1d1d1d;
+  border-color: #414141;
+  color: #eee;
+  padding: 0;
+  overflow: hidden;
+}
+.sonos-player-card:has(.sonos-card-frame:not([hidden])) .card-header { display: none; }
+.sonos-player-card > .controls button, .sonos-picker button { color: #172d28; }
+.sonos-picker { padding: 0 1rem .75rem; }
+.sonos-picker summary {
+  border-top: 1px solid #555;
+  color: #00b4e5;
+  padding: .9rem 0;
+  text-align: center;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sonos-picker p { text-align: center; font-size: .9rem; }

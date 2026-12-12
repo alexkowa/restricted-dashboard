@@ -17,6 +17,7 @@ from .config import CONFIG_SCHEMA as CONFIG_SCHEMA
 from .config import Settings, parse_config
 from .const import DOMAIN, PANEL_PATH, SHELL_PATH, YAML_CONFIGURED
 from .editor import DashboardEditor
+from .timers import SleepTimers
 from .views import (
     DashboardAdminView,
     DashboardEditorView,
@@ -32,6 +33,10 @@ from .views import (
 _FRONTEND = Path(__file__).parent / "frontend"
 _ASSETS = (
     "app.js",
+    "kids.js",
+    "kids.css",
+    "kids-music.js",
+    "kids-music.css",
     "style.css",
     "editor.js",
     "editor.css",
@@ -67,6 +72,9 @@ class DashboardSite:
             view := self.views.get(DashboardMutationView), DashboardMutationView
         ):
             view.library.close()
+            view.timers.close()
+        if isinstance(state := self.views.get(DashboardStateView), DashboardStateView):
+            state.forecasts.close()
         self.views.clear()
 
 
@@ -95,11 +103,12 @@ async def _async_activate(
             require_admin=True,
             config_panel_domain=DOMAIN if entry_id is not None else None,
         )
+        timers = SleepTimers(hass, settings, credentials)
         site.views.update(
-            (view, view(hass, settings, credentials, site.html))
+            (view, view(hass, settings, credentials, site.html, timers))
             for view in _GUEST_AND_PAIRING_VIEWS
         )
-        site.views[DashboardEditorView] = DashboardEditorView(editor)
+        site.views[DashboardEditorView] = DashboardEditorView(editor, timers)
         site.editor = editor
         site.entry_id = entry_id
     return True

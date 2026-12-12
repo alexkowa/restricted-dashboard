@@ -1,4 +1,6 @@
 {
+  "chooseMusic": "Choose music",
+  "noSonosFavorites": "No Sonos favorites shared. Add a favorite to this speaker in the dashboard editor.",
   "pageTitle": "Room controls",
   "loading": "Connecting…",
   "logout": "Sign out",

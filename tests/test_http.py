@@ -307,7 +307,16 @@ async def test_paired_scope_transport_and_logout(dashboard_server):
     assert "frame-ancestors 'none'" in shell.headers["Content-Security-Policy"]
     assert shell.headers["Referrer-Policy"] == "no-referrer"
     assert shell.headers["X-Content-Type-Options"] == "nosniff"
-    for asset in ("app.js", "style.css", "locales/en.json", "locales/de.json"):
+    for asset in (
+        "app.js",
+        "style.css",
+        "kids.js",
+        "kids.css",
+        "kids-music.js",
+        "kids-music.css",
+        "locales/en.json",
+        "locales/de.json",
+    ):
         assert (
             await server.client.get(f"/restricted-dashboard/assets/{asset}")
         ).status == 200
@@ -1225,6 +1234,39 @@ async def test_guest_sonos_card_uses_public_bundle_and_scoped_state(dashboard_se
     state = await (await server.get("room")).json()
     assert state["players"]["speaker"]["sonos_card"] is True
     assert "media_player.test_native_sonos" not in str(state)
+
+    from homeassistant.components.media_player.const import DATA_COMPONENT
+
+    entity_id = "media_player.test_native_sonos"
+    registry = er.async_get(server.hass)
+    registry.async_get_or_create(
+        "media_player",
+        "sonos",
+        "test_native_sonos",
+        suggested_object_id="test_native_sonos",
+    )
+    attrs = {"group_members": [entity_id], "media_album_name": "Guest Album"}
+    server.hass.states.async_set(entity_id, "playing", attrs)
+
+    async def get_image():
+        return b"cover", "image/jpeg"
+
+    entity = SimpleNamespace(media_image_hash="cover1", async_get_media_image=get_image)
+    server.hass.data[DATA_COMPONENT] = SimpleNamespace(
+        get_entity={entity_id: entity}.get
+    )
+    state = await (await server.get("room")).json()
+    assert state["players"]["speaker"]["album"] == "Guest Album"
+    body = {"target": "speaker", "artwork": "cover1"}
+    assert (await server.post("room", "artwork", body)).status == 403
+    response = await server.post("room", "artwork", body, csrf=state["csrf_token"])
+    assert await response.json() == {"image": "data:image/jpeg;base64,Y292ZXI="}
+    server.hass.states.async_set(
+        entity_id, "playing", {"group_members": [entity_id, "media_player.other"]}
+    )
+    assert (
+        await server.post("room", "artwork", body, csrf=state["csrf_token"])
+    ).status == 403
 
     shell = await server.client.get("/restricted-dashboard/room")
     shell_csp = shell.headers["Content-Security-Policy"]

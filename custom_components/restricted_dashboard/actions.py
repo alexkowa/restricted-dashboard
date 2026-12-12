@@ -197,14 +197,12 @@ def _check_action_state(hass: HomeAssistant, target: Target, action: str) -> Non
         raise ActionError(403, "player_grouped")
 
 
-async def async_execute_action(
+async def async_validate_action(
     hass: HomeAssistant,
     dashboard: Dashboard,
     payload: object,
-    *,
-    authorize: Callable[[], bool] | None = None,
-) -> None:
-    """Validate a scoped action and invoke exactly one allowlisted service."""
+) -> tuple[str, str, dict[str, Any]]:
+    """Resolve and verify a single allowed service call without dispatching it."""
     target, action, data = _action_request(dashboard, payload)
     _check_action_state(hass, target, action)
     domain, service = _SERVICES[action]
@@ -224,6 +222,18 @@ async def async_execute_action(
         if not await _async_confirm_solo(hass, target):
             raise ActionError(403, "player_grouped")
         _check_action_state(hass, target, action)
+    return domain, service, data
+
+
+async def async_execute_action(
+    hass: HomeAssistant,
+    dashboard: Dashboard,
+    payload: object,
+    *,
+    authorize: Callable[[], bool] | None = None,
+) -> None:
+    """Validate a scoped action and invoke exactly one allowlisted service."""
+    domain, service, data = await async_validate_action(hass, dashboard, payload)
     if authorize is not None and not authorize():
         raise ActionError(401, "pairing_required")
 

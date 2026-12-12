@@ -227,10 +227,12 @@ async function sendAction(target, action, value) {
   setNotice(actionError);
   try {
     await request("action", { body, token: session.csrf_token });
+    return generation === sessionGeneration;
   } catch (error) {
     if (generation === sessionGeneration) {
       setNotice(actionError, requestMessage(error));
     }
+    return false;
   } finally {
     if (generation === sessionGeneration) {
       await refresh();
@@ -264,9 +266,9 @@ function actionButton(label, name, onClick) {
   };
 }
 
-function slider(group, alias, name, config) {
+function slider(group, alias, name, config, idSuffix = "") {
   const { field, action } = sliderTypes[group];
-  const id = group + "-" + alias;
+  const id = group + "-" + alias + idSuffix;
   const label = message(field);
   const isVolume = group === "players";
   const maximum = isVolume ? Math.round(config.max_volume * 100) : 100;
@@ -307,6 +309,7 @@ function slider(group, alias, name, config) {
   function showValue(value) {
     display.textContent = Number.isFinite(value) ? percent(value) : message("valueUnknown");
     input.setAttribute("aria-valuetext", display.textContent);
+    input.style.setProperty("--fill", (100 * input.valueAsNumber / maximum) + "%");
   }
 
   function useRemoteValue() {
@@ -393,6 +396,7 @@ function musicBrowser(config) {
   const element = textElement("section", "", "music-browser");
   const heading = textElement("h4", message("musicLibrary"));
   heading.id = "music-library-heading";
+  heading.tabIndex = -1;
   element.setAttribute("aria-labelledby", heading.id);
 
   const search = textElement("button", message("musicSearch"));
@@ -729,6 +733,27 @@ function sonosCard(alias, name, fallback) {
   let device;
   let ready = false;
   let previousState;
+  let artwork;
+  let image;
+  let imageRequest = 0;
+
+  async function loadArtwork(key) {
+    const id = ++imageRequest;
+    artwork = key;
+    image = undefined;
+    if (!key) return;
+    try {
+      const result = await request("artwork", {
+        body: { target: alias, artwork: key }, token: session.csrf_token,
+      });
+      if (id !== imageRequest || !frame.isConnected) return;
+      image = result.image;
+      sendState();
+    } catch {
+      if (id === imageRequest) artwork = undefined;
+    }
+  }
+
   let sending = false;
 
   function sendState() {
@@ -740,10 +765,15 @@ function sonosCard(alias, name, fallback) {
       playback_state: device.playback_state,
       title: device.title,
       artist: device.artist,
+      album: device.album,
+      duration: device.duration,
+      position: device.position,
+      updated: device.updated,
+      image,
       volume: device.volume,
       max_volume: device.max_volume,
     };
-    const next = JSON.stringify(state);
+    const next = JSON.stringify({ ...state, image: image ? artwork : null });
     if (previousState === next) return;
     previousState = next;
     frame.contentWindow.postMessage({ type: "rd-sonos-state", name, language, state }, "*");
@@ -786,6 +816,8 @@ function sonosCard(alias, name, fallback) {
     frame,
     update(next) {
       device = next;
+      const key = device.available ? device.artwork : undefined;
+      if (key !== artwork) void loadArtwork(key);
       sendState();
     },
     destroy() {
@@ -794,7 +826,7 @@ function sonosCard(alias, name, fallback) {
   };
 }
 
-function card(group, alias, config, libraryConfig) {
+function card(group, alias, config, libraryConfig, hasLibrary) {
   const name = alias.replace(/[_-]+/g, " ");
   const element = textElement("article", "", "card");
   const header = textElement("header", "", "card-header");
@@ -857,6 +889,7 @@ function card(group, alias, config, libraryConfig) {
     for (const part of [track, controls, level?.element]) {
       if (part?.parentNode === element) fallback.append(part);
     }
+    element.classList.add("sonos-player-card");
     enhanced = sonosCard(alias, name, fallback);
     element.append(enhanced.frame, fallback);
 
@@ -870,6 +903,25 @@ function card(group, alias, config, libraryConfig) {
   }
 
   const choiceButtons = [];
+  let picker;
+  if (enhanced) {
+    picker = document.createElement("details");
+    picker.className = "sonos-picker";
+    picker.append(textElement("summary", "♫  " + message("chooseMusic")));
+    if (hasLibrary) {
+      const shortcut = textElement("button", message("musicLibrary"));
+      shortcut.type = "button";
+      shortcut.addEventListener("click", () => {
+        const heading = document.getElementById("music-library-heading");
+        heading?.focus({ preventScroll: true });
+        heading?.scrollIntoView({ block: "start" });
+      });
+      picker.append(shortcut);
+    } else if (!Object.keys(config.favorites ?? {}).length) {
+      picker.append(textElement("p", message("noSonosFavorites")));
+    }
+    element.append(picker);
+  }
   for (const { field, action, label } of mediaChoices) {
     const choices = Object.entries(config[field] ?? {});
     if (!choices.length) {
@@ -886,7 +938,7 @@ function card(group, alias, config, libraryConfig) {
       choiceButtons.push({ action, button });
       selection.append(button.element);
     }
-    element.append(section);
+    (picker ?? element).append(section);
   }
 
   const library = libraryConfig ? musicBrowser(libraryConfig) : undefined;
@@ -942,7 +994,14 @@ function card(group, alias, config, libraryConfig) {
 
 function render(snapshot) {
   const library = snapshot.music_library;
+  // Only configuration changes rebuild the tablet. Live readings must not
+  // interrupt a gesture, close a dialog or discard the child's checklist.
+  const kids = snapshot.kids && { ...snapshot.kids };
+  if (kids) {
+    for (const key of ["weather", "temperature", "forecast", "activity", "calendar"]) delete kids[key];
+  }
   const nextLayout = JSON.stringify([
+    kids, snapshot.title, snapshot.access_mode,
     language, library?.player, library?.spotify,
     groups.map((group) => Object.entries(snapshot[group] ?? {}).map(
       ([alias, device]) => [
@@ -956,29 +1015,39 @@ function render(snapshot) {
     const content = document.createDocumentFragment();
     for (const control of cards) control.destroy?.();
     cards.length = 0;
-    for (const group of groups) {
-      const entries = Object.entries(snapshot[group] ?? {});
-      if (!entries.length) {
-        continue;
-      }
-      const section = textElement("section", "", "device-section");
-      const grid = textElement("div", "", "device-grid");
-      section.append(textElement("h2", message(group)), grid);
-      for (const [alias, config] of entries) {
-        const control = card(group, alias, config, group === "players" && library?.player === alias ? library : undefined);
-        cards.push(control);
-        grid.append(control.element);
-      }
-      content.append(section);
+    if (kids) {
+      screenElements.ready.replaceChildren();
+      cards.push(createKidsDashboard(snapshot, screenElements.ready));
+    } else {
+      renderStandard(snapshot, library, content);
     }
-    if (!cards.length) {
-      content.append(textElement("p", message("empty"), "muted"));
-    }
-    screenElements.ready.replaceChildren(content);
   }
   for (const control of cards) {
-    control.update(snapshot[control.group][control.alias], library);
+    if (kids) control.update(snapshot);
+    else control.update(snapshot[control.group][control.alias], library);
   }
+}
+
+function renderStandard(snapshot, library, content) {
+  for (const group of groups) {
+    const entries = Object.entries(snapshot[group] ?? {});
+    if (!entries.length) {
+      continue;
+    }
+    const section = textElement("section", "", "device-section");
+    const grid = textElement("div", "", "device-grid");
+    section.append(textElement("h2", message(group)), grid);
+    for (const [alias, config] of entries) {
+      const control = card(group, alias, config, group === "players" && library?.player === alias ? library : undefined, Boolean(library));
+      cards.push(control);
+      grid.append(control.element);
+    }
+    content.append(section);
+  }
+  if (!cards.length) {
+    content.append(textElement("p", message("empty"), "muted"));
+  }
+  screenElements.ready.replaceChildren(content);
 }
 
 pairForm.addEventListener("submit", async (event) => {

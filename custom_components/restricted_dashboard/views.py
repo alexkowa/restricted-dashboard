@@ -1,6 +1,7 @@
 """Home Assistant views for the browser dashboard and administrator controls."""
 
 import asyncio
+import base64
 import hmac
 import json
 import re
@@ -33,9 +34,11 @@ from .const import (
     SHELL_PATH,
 )
 from .editor import DashboardEditor, StaleRevision
+from .forecast import DailyForecasts
 from .music_library import MusicLibrary, async_music_accounts
-from .permissions import state_snapshot
+from .permissions import sonos_artwork_player, state_snapshot
 from .spotify import async_spotify_accounts
+from .timers import SleepTimers
 
 _SECURITY_HEADERS = {
     "Cache-Control": "no-store",
@@ -233,11 +236,13 @@ class DashboardView(HomeAssistantView):
         settings: Settings,
         credentials: CredentialStore,
         html: bytes,
+        timers: SleepTimers,
     ) -> None:
         self.hass = hass
         self.settings = settings
         self.credentials = credentials
         self.html = html
+        self.timers = timers
 
     def _boundary(
         self, request: web.Request, *, check_fetch_site: bool = True
@@ -387,6 +392,17 @@ class DashboardStateView(DashboardView):
     url = f"{API_PATH}/{{dashboard_id}}/state"
     name = "restricted_dashboard:state"
 
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        settings: Settings,
+        credentials: CredentialStore,
+        html: bytes,
+        timers: SleepTimers,
+    ) -> None:
+        super().__init__(hass, settings, credentials, html, timers)
+        self.forecasts = DailyForecasts(hass)
+
     @_safe_errors
     async def get(self, request: web.Request, dashboard_id: str) -> web.Response:
         client, origin = self._boundary(request)
@@ -404,6 +420,14 @@ class DashboardStateView(DashboardView):
             purpose, key = "local", client
 
         result = state_snapshot(self.hass, dashboard)
+        if (
+            dashboard.kids
+            and dashboard.kids.weather
+            and (days := self.forecasts.snapshot(dashboard.kids.weather))
+        ):
+            result["kids"]["forecast"] = days
+        if timer := self.timers.snapshot(dashboard_id):
+            result["sleep_timer"] = timer
         result["access_mode"] = dashboard.access_mode
         result["csrf_token"] = self.credentials.csrf_token(
             purpose, dashboard_id, origin, key
@@ -414,7 +438,7 @@ class DashboardStateView(DashboardView):
 class DashboardMutationView(DashboardView):
     """Exchange credentials, execute scoped actions, or log out."""
 
-    url = f"{API_PATH}/{{dashboard_id}}/{{operation:pair|action|logout|music}}"
+    url = f"{API_PATH}/{{dashboard_id}}/{{operation:pair|action|logout|music|artwork|timer}}"
     name = "restricted_dashboard:mutation"
 
     def __init__(
@@ -423,8 +447,9 @@ class DashboardMutationView(DashboardView):
         settings: Settings,
         credentials: CredentialStore,
         html: bytes,
+        timers: SleepTimers,
     ) -> None:
-        super().__init__(hass, settings, credentials, html)
+        super().__init__(hass, settings, credentials, html, timers)
         self.library = MusicLibrary()
 
     @_safe_errors
@@ -494,6 +519,41 @@ class DashboardMutationView(DashboardView):
                 samesite="Strict",
             )
             return response
+
+        if operation == "timer":
+            await self.timers.async_set(dashboard_id, payload, origin, digest)
+            timer = self.timers.snapshot(dashboard_id)
+            return _json({"sleep_timer": timer} if timer else {})
+
+        if operation == "artwork":
+            alias = payload.get("target")
+            if payload.keys() != {"target", "artwork"} or not isinstance(alias, str):
+                raise RequestError(400, "invalid_request")
+            player = dashboard.players.get(alias)
+            entity = sonos_artwork_player(self.hass, player) if player else None
+            if (
+                not entity
+                or not payload["artwork"]
+                or entity.media_image_hash != payload["artwork"]
+            ):
+                raise RequestError(403, "action_forbidden")
+            try:
+                async with asyncio.timeout(6):
+                    data, mime = await entity.async_get_media_image()
+            except TimeoutError, OSError, HomeAssistantError:
+                return _json({})
+            if not still_authorized():
+                raise self._pairing_required(dashboard_id, origin, client)
+            if (
+                sonos_artwork_player(self.hass, player) is not entity
+                or entity.media_image_hash != payload["artwork"]
+                or not data
+                or len(data) > 2_000_000
+                or mime not in ("image/jpeg", "image/png", "image/webp")
+            ):
+                return _json({})
+            encoded = base64.b64encode(data).decode("ascii")
+            return _json({"image": f"data:{mime};base64,{encoded}"})
 
         if operation == "music":
             result = await self.library.async_request(
@@ -598,8 +658,8 @@ class DashboardEditorView(AdminView):
     name = "restricted_dashboard:editor"
     max_body_size = 65536
 
-    def __init__(self, editor: DashboardEditor) -> None:
-        super().__init__(editor.hass, editor.settings, editor.credentials, b"")
+    def __init__(self, editor: DashboardEditor, timers: SleepTimers) -> None:
+        super().__init__(editor.hass, editor.settings, editor.credentials, b"", timers)
         self.editor = editor
 
     def _authorize(self, request: web.Request) -> None:

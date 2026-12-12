@@ -7,6 +7,10 @@
     <meta name="color-scheme" content="light">
     <title>Room controls</title>
     <link rel="stylesheet" href="/restricted-dashboard/assets/style.css">
+    <link rel="stylesheet" href="/restricted-dashboard/assets/kids.css">
+    <link rel="stylesheet" href="/restricted-dashboard/assets/kids-music.css">
+    <script defer src="/restricted-dashboard/assets/kids-music.js"></script>
+    <script defer src="/restricted-dashboard/assets/kids.js"></script>
     <script defer src="/restricted-dashboard/assets/app.js"></script>
   </head>
   <body>
@@ -40,5 +44,100 @@
       <div id="devices" hidden></div>
       <noscript><p>This dashboard requires JavaScript. Dieses Dashboard benötigt JavaScript.</p></noscript>
     </main>
+    <svg width="0" height="0" aria-hidden="true" class="kids-icons"><defs>
+    <symbol id="kd-play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 3L21 12 6 21Z"/></symbol>
+    <symbol id="kd-pause" viewBox="0 0 24 24"><path stroke-width="5" stroke-linecap="butt" d="M8 4V20M16 4V20"/></symbol>
+    <symbol id="kd-star" viewBox="0 0 20 20"><path fill="#fff2b0" d="M10 0Q11 9 20 10Q11 11 10 20Q9 11 0 10Q9 9 10 0"/></symbol>
+    <symbol id="kd-bulb" viewBox="0 0 24 24"><path d="M9 17C9 13 5 13 5 9a7 7 0 1 1 14 0c0 4-4 4-4 8ZM10 21h4"/></symbol>
+    <symbol id="kd-fox" viewBox="0 0 200 120">
+    <path fill="#ffce80" d="M0 0H200V120H0Z"/><circle fill="#fff1bc" cx="101" cy="50" r="44"/>
+    <path fill="#5a936a" d="M0 58Q50 43 102 83Q157 42 200 56V120H0"/>
+    <path fill="#205552" d="M0 120V5L32 75H20L44 106H50L37 87H44L30 60H38L49 32L69 80H62L84 119H132L161 52L172 83H164L176 98H180L164 63H172L190 11L200 30V120Z"/>
+    <path fill="#c94b22" d="M59 120Q43 95 59 26L90 47H110L143 26Q156 80 139 120"/>
+    <path fill="#fe782e" d="M53 88L60 23L87 43Q100 38 114 43L142 23L149 88L101 113Z"/>
+    <path fill="#712e27" d="M64 54L64 32L79 46M124 46L139 32L137 54"/>
+    <path fill="#fff1cb" d="M53 88Q77 63 101 92Q125 63 149 88L101 115Z"/>
+    <g fill="#402334"><circle cx="80" cy="70" r="4"/><circle cx="122" cy="70" r="4"/><path d="M94 90Q101 87 108 90Q101 105 94 90"/></g>
+    </symbol>
+    <symbol id="kd-disco" viewBox="0 0 200 120">
+    <path fill="#ff9078" d="M0 0H200V120H0Z"/><path fill="#ef5c75" d="M0 0L91 61L0 33M0 110L88 65L27 120H0M70 0H98L99 53M200 34V2L112 58M200 120V78L110 70M149 120H115L102 67"/>
+    <circle cx="100" cy="63" r="47" fill="#26234c"/><g stroke="#534878" stroke-width="2" fill="none"><circle cx="100" cy="63" r="38"/><circle cx="100" cy="63" r="31"/></g>
+    <circle cx="100" cy="63" r="21" fill="#ffdb58"/><circle cx="100" cy="63" r="5" fill="#41265e"/>
+    <path fill="none" stroke="#fff1b1" stroke-width="6" d="M48 69A52 52 0 0 1 152 69"/><g fill="#69e1de"><rect x="38" y="52" width="23" height="39" rx="10"/><rect x="139" y="52" width="23" height="39" rx="10"/></g>
+    <use href="#kd-star" x="20" y="12" width="23" height="23"/><use href="#kd-star" x="170" y="70" width="21" height="21"/>
+    </symbol>
+    <symbol id="kd-whale" viewBox="0 0 200 120">
+    <path fill="#7fe1de" d="M0 0H200V120H0Z"/><path fill="#219cb9" d="M0 85Q50 65 100 85T200 85V120H0"/>
+    <path fill="#20508e" d="M24 72C20 15 110 24 128 63Q149 80 165 51Q144 47 144 25Q163 25 170 42Q178 23 197 29Q193 49 174 51Q153 116 70 107Q30 105 24 72"/>
+    <path fill="#c6f4e3" d="M24 72Q55 95 120 86Q117 104 73 107Q35 107 24 72"/>
+    <circle cx="53" cy="63" r="4" fill="#121d3d"/><path fill="#153970" d="M86 78Q103 72 115 96Q90 99 86 78"/>
+    <path fill="none" stroke="#f8ffff" stroke-width="4" stroke-linecap="round" d="M77 26Q71 9 61 14M78 26Q81 5 93 9"/>
+    <g fill="none" stroke="#edfffa" stroke-width="2"><circle cx="20" cy="26" r="6"/><circle cx="34" cy="13" r="3"/><circle cx="166" cy="83" r="4"/></g>
+    </symbol>
+    <symbol id="kd-moon" viewBox="0 0 200 120">
+    <path fill="#6550a0" d="M0 0H200V120H0Z"/><circle cx="104" cy="60" r="54" fill="#7c65b8"/>
+    <path fill="#ffda76" d="M100 13A45 45 0 1 0 148 72A42 42 0 0 1 100 13"/>
+    <path d="M77 64Q84 71 91 64" stroke="#53335a" stroke-width="3" fill="none"/><ellipse cx="92" cy="73" rx="8" ry="4" fill="#ff9575"/>
+    <use href="#kd-star" x="115" y="23" width="32" height="32"/><use href="#kd-star" x="156" y="60" width="16" height="16"/><use href="#kd-star" x="26" y="27" width="23" height="23"/><use href="#kd-star" x="173" y="16" width="13" height="13"/>
+    <path fill="#cbb7ed" d="M0 85Q24 64 42 92Q64 85 81 120H0M115 120Q125 91 151 97Q175 74 200 87V120"/>
+    </symbol>
+    <symbol id="kd-planet" viewBox="0 0 80 80">
+    <circle cx="40" cy="40" r="26" fill="#6fdced"/><path d="M17 29Q24 38 60 22Q67 29 66 40Q49 59 23 60Q13 51 15 36" fill="#53a9da"/>
+    <ellipse cx="40" cy="40" rx="40" ry="10" transform="rotate(-31 40 40)" fill="none" stroke="#ffd889" stroke-width="5"/><path d="M24 28Q34 16 53 24" fill="none" stroke="#6fdced" stroke-width="8"/><use href="#kd-star" x="3" y="12" width="13" height="13"/><use href="#kd-star" x="58" y="54" width="17" height="17"/>
+    </symbol>
+    <symbol id="kd-desk" viewBox="0 0 110 100">
+    <path class="shine" d="M33 53L8 88H87L60 49" fill="#ffe19c" opacity=".23"/>
+    <ellipse cx="58" cy="88" rx="45" ry="5" fill="#191a3a" opacity=".28"/>
+    <g fill="none" stroke="#d6dbfa" stroke-width="7" stroke-linecap="round"><path d="M73 82L90 46L60 19"/></g>
+    <circle cx="89" cy="46" r="8" fill="#ffb951"/><circle cx="89" cy="46" r="3" fill="#a55339"/>
+    <path d="M50 89Q50 77 68 77H79Q95 77 96 89" fill="#ffab51"/>
+    <circle cx="44" cy="45" r="12" fill="#fff7cb"/>
+    <path d="M15 37Q28 33 32 22Q42 3 59 12Q72 19 70 35Q68 46 72 56Z" fill="#ffbd58"/>
+    <path d="M16 38L72 56" stroke="#ff944b" stroke-width="6" stroke-linecap="round"/>
+    <path d="M42 22Q46 16 52 17" stroke="#fff4cc" stroke-width="4" stroke-linecap="round" fill="none"/>
+    <g class="shine"><use href="#kd-star" x="12" y="52" width="14" height="14"/><use href="#kd-star" x="46" y="64" width="10" height="10"/></g>
+    </symbol>
+    <symbol id="kd-night" viewBox="0 0 110 100">
+    <ellipse cx="56" cy="88" rx="42" ry="5" fill="#191a3a" opacity=".28"/>
+    <rect x="26" y="72" width="60" height="17" rx="8" fill="#948ad0"/>
+    <path d="M60 10A35 35 0 1 0 91 56A34 34 0 0 1 60 10Z" fill="#f3d9a1"/>
+    <path d="M30 43Q37 51 42 43" fill="none" stroke="#693b5c" stroke-width="3" stroke-linecap="round"/>
+    <ellipse cx="45" cy="54" rx="7" ry="4" fill="#f19d90"/>
+    <use href="#kd-star" x="64" y="15" width="24" height="24"/><use href="#kd-star" x="90" y="38" width="10" height="10"/><use href="#kd-star" x="9" y="15" width="12" height="12"/>
+    </symbol>
+    <symbol id="kd-book" viewBox="0 0 108 80">
+    <path fill="#51c5ba" d="M7 25Q30 20 54 34Q77 20 101 25V73Q75 65 54 77Q35 65 7 73Z"/>
+    <path fill="#fff0c1" d="M15 18Q38 16 54 30Q70 16 93 18V63Q73 59 54 72Q35 59 15 63Z"/>
+    <path stroke="#db9e73" stroke-width="3" stroke-linecap="round" fill="none" d="M54 31V69M25 31L43 36M25 41L43 46M25 51L43 56M64 37L82 31M64 47L82 41"/>
+    <path fill="#ff816f" d="M66 22L74 19V41L70 37L66 43Z"/><use href="#kd-star" x="40" y="0" width="15" height="15"/><use href="#kd-star" x="85" y="3" width="10" height="10"/>
+    </symbol>
+    <symbol id="kd-box" viewBox="0 0 108 80">
+    <rect x="19" y="17" width="34" height="34" rx="5" fill="#8ad9e2" transform="rotate(-17 36 34)"/>
+    <circle cx="71" cy="27" r="20" fill="#fe836e"/><path d="M62 9Q86 21 66 45M52 21L87 34" stroke="#ffd383" stroke-width="5" fill="none"/>
+    <path fill="#e9975b" d="M11 33H97L89 74H19Z"/><rect x="8" y="32" width="92" height="10" rx="4" fill="#ffbf7b"/><rect x="39" y="49" width="30" height="8" rx="4" fill="#895065"/>
+    <use href="#kd-star" x="4" y="4" width="16" height="16"/><use href="#kd-star" x="91" y="13" width="12" height="12"/>
+    </symbol>
+    <symbol id="kd-bed" viewBox="0 0 108 80">
+    <path fill="#b3a5fd" d="M6 38Q0 24 18 27Q53 19 90 27Q107 23 101 39L100 61Q107 78 90 72Q45 77 18 72Q1 77 7 61Z"/>
+    <path d="M13 60Q44 72 96 60" fill="none" stroke="#9587e8" stroke-linecap="round" stroke-width="4"/>
+    <path d="M34 45Q39 52 44 45M63 45Q68 52 73 45M49 51Q54 56 59 51" fill="none" stroke="#40375f" stroke-linecap="round" stroke-width="3"/>
+    <path d="M53 14H62L53 24H62M72 4H86L72 18H86" stroke="#ffecb0" stroke-width="4" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+    <use href="#kd-star" x="17" y="7" width="14" height="14"/>
+    </symbol>
+    <symbol id="kd-mountains" viewBox="0 0 200 120">
+    <path fill="#8ad8f0" d="M0 0H200V120H0Z"/><circle cx="124" cy="57" r="17" fill="#ffe598"/>
+    <path fill="#fcf3dc" d="M25 56Q24 46 37 47Q47 27 61 46Q75 43 77 56Z"/>
+    <path fill="#4079a1" d="M0 76L47 63L63 70L99 45L153 82L200 50V120H0"/><path fill="#fff3d4" d="M81 58L99 45L116 57L103 55L98 60L94 56"/>
+    <path fill="#48aa95" d="M0 68Q60 99 138 77L200 70V120H0"/><path fill="#277872" d="M0 83Q140 67 200 115V120H0"/><path fill="#13516a" d="M26 112L42 73L58 112M140 112L158 65L176 112M126 116L140 84L154 116M0 101Q85 115 200 100V120H0"/>
+    </symbol>
+    <symbol id="kd-space" viewBox="0 0 200 120"><path fill="#38266a" d="M0 0H200V120H0Z"/><use href="#kd-planet" x="42" y="2" width="116" height="116"/><use href="#kd-star" x="160" y="18" width="15" height="15"/><use href="#kd-star" x="20" y="73" width="12" height="12"/></symbol>
+    <symbol id="kd-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1V3M12 21V23M1 12H3M21 12H23M4 4L5 5M19 19L20 20M4 20L5 19M19 5L20 4"/></symbol>
+    <symbol id="kd-volume" viewBox="0 0 24 24"><path d="M3 9H7L12 5V19L7 15H3ZM16 9Q19 12 16 15M19 6Q25 12 19 18"/></symbol>
+    <symbol id="kd-up" viewBox="0 0 24 24"><path d="M12 21V3M4 11L12 3 20 11"/></symbol>
+    <symbol id="kd-stop" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" fill="currentColor"/></symbol>
+    <symbol id="kd-down" viewBox="0 0 24 24"><path d="M12 3V21M4 13L12 21 20 13"/></symbol>
+    <symbol id="kd-home" viewBox="0 0 24 24"><path d="M2 11L12 3 22 11M5 10V21H10V15H14V21H19V10"/></symbol>
+    <symbol id="kd-theme" viewBox="0 0 24 24"><path d="M12 22A10 10 0 1 1 22 12Q22 16 17 16H15Q12 16 14 19Q15 22 12 22Z"/><path d="M6 12h.2M9 7h.2M15 7h.2M18 11h.2" stroke-width="3"/></symbol>
+    </defs></svg>
   </body>
 </html>

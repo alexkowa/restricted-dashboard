@@ -5,19 +5,21 @@
 <title>Sonos</title>
 <style>
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
+  background: #1d1d1d;
   color: light-dark(#1a3027, #ebf4ee);
   font: 16px/1.35 system-ui, sans-serif;
-  --primary-color: light-dark(#14683f, #a4e7b9);
-  --secondary-text-color: light-dark(#364c41, #edf5f0);
+  --primary-color: #00a2cd;
+  --secondary-text-color: #adadad;
   --primary-text-color: var(--secondary-text-color);
   --secondary-background-color: light-dark(#e0eee5, #26392d);
-  --card-background-color: light-dark(#fff, #202f25);
+  --card-background-color: #1d1d1d;
   --disabled-text-color: light-dark(#516058, #9fad9f);
   --error-color: light-dark(#9a3326, #ffc5bc);
 }
 
 body { margin: 0; }
+sonos-card { max-width: 40rem; margin: auto; }
 sonos-card, ha-card { display: block; }
 ha-circular-progress { display: inline-block; }
 ha-svg-icon { display: inline-flex; height: 100%; }

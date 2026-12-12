@@ -240,6 +240,7 @@ class RestrictedDashboardEditor extends HTMLElement {
       section.append(rows);
       form.append(section);
     }
+    const readKids = this.kids(form, groups, title, source.kids);
     const error = message("alert");
     const save = button(t("Save dashboard", "Dashboard speichern"), null, "primary");
     save.type = "submit";
@@ -258,6 +259,8 @@ class RestrictedDashboardEditor extends HTMLElement {
               aliases.add(alias);
             }
           }
+          const kids = readKids();
+          if (kids) dashboard.kids = kids;
           if (!aliases.size) throw Error(t("Add at least one control.", "Mindestens ein Bedienelement hinzufügen."));
           for (const row of groups.players.children) {
             const library = row.musicLibrary?.();
@@ -301,6 +304,200 @@ class RestrictedDashboardEditor extends HTMLElement {
     title.focus({ preventScroll: true });
   }
 
+  kids(form, groups, title, initial) {
+    const t = this.t;
+    const cfg = initial ?? {};
+    const field = (name, control) => el("label", name, control);
+    const check = checked => input("", { type: "checkbox", checked, required: false });
+    const toggle = (control, name) => Object.assign(el("label", control, name), { className: "toggle" });
+    const enabled = check(!!initial);
+    form.firstElementChild.append(toggle(enabled, t("Kids · Tablet", "Kinder · Tablet")),
+      el("small", t("Configure the shelf, routines and tablet preview below the devices.",
+        "Favoriten, Routinen und Tablet-Vorschau unter den Geräten einrichten.")));
+    const theme = select([["orbit", t("Space", "Weltraum")], ["wald", t("Forest", "Wald")],
+      ["beere", t("Berry", "Beere")]], cfg.theme ?? "orbit");
+    const art = [["fox", "🦊 " + t("Fox", "Fuchs")], ["disco", "🎧 Disco"], ["whale", "🐳 " + t("Whale", "Wal")],
+      ["moon", "🌙 " + t("Moon", "Mond")], ["space", "🪐 " + t("Space", "Weltraum")], ["mountains", "⛰️ " + t("Mountains", "Berge")]];
+    const avatar = select([["planet", "🪐 Planet"], art[0], art[2], art[3]], cfg.avatar ?? "planet");
+    const sleep = check(!!cfg.sleep_timer), tidy = check(!!cfg.tidy_timer);
+    const bedtime = input(cfg.bedtime, { type: "time", required: false });
+    const note = input(cfg.family_note, { required: false });
+    const tasks = Object.assign(el("textarea"), { rows: 3, maxLength: 328, value: (cfg.checklist ?? []).join("\n") });
+    const info = {};
+    for (const key of ["weather", "temperature", "calendar"]) {
+      const entries = (this.data.choices[key] ?? []).map(item => [item.id, item.name + " · " + item.id]);
+      if (cfg[key] && !entries.some(([id]) => id === cfg[key])) entries.unshift([cfg[key], cfg[key]]);
+      info[key] = select(entries, cfg[key] ?? "", t("Off", "Aus"));
+      info[key].required = false;
+    }
+    const names = { players: t("Music", "Musik"), lights: t("Lights", "Lichter"),
+      covers: t("Shades", "Sonnenschutz"), scripts: t("Routines", "Routinen") };
+    const order = [...(cfg.order ?? Object.keys(names))];
+    const blocks = box("buttons");
+    const musicFirst = check(order[0] === "players");
+    musicFirst.onchange = () => {
+      order.splice(order.indexOf("players"), 1);
+      if (musicFirst.checked) order.unshift("players");
+      else order.push("players");
+      drawOrder();
+    };
+    const orientation = select([["wide", t("Landscape", "Querformat")], ["tall", t("Portrait", "Hochformat")]], "wide");
+    const preview = box("kids-preview");
+    const panel = el("section", el("h2", t("Tablet settings", "Tablet-Einstellungen")),
+      box("grid", field(t("Theme", "Farben"), theme), field(t("Avatar", "Symbol"), avatar),
+        field(t("Bedtime dimming", "Abendmodus ab"), bedtime)),
+      box("options", toggle(sleep, t("Sleep timer for players with Pause", "Schlaftimer für Lautsprecher mit Pause")),
+        toggle(tidy, t("Tidy-up timer", "Aufräum-Timer"))),
+      box("grid", field(t("Weather", "Wetter"), info.weather), field(t("Room temperature", "Raumtemperatur"), info.temperature),
+        field(t("Family calendar", "Familienkalender"), info.calendar)),
+      el("small", t("Every guest can see the selected calendar’s current or next event title and start. Choose a child-friendly calendar.",
+        "Alle Gäste sehen Titel und Beginn des aktuellen oder nächsten Termins. Nur einen kindgerechten Kalender auswählen.")),
+      box("grid", field(t("Family note", "Familiennotiz"), note),
+        field(t("Checklist · one per line, up to 8, 40 characters each", "Checkliste · bis zu 8 Zeilen mit je 40 Zeichen"), tasks)),
+      el("h3", t("Section order", "Reihenfolge der Bereiche")),
+      toggle(musicFirst, t("Show music before room controls", "Musik vor den Raumfunktionen anzeigen")), blocks,
+      box("bar", el("h3", t("Layout preview", "Layout-Vorschau")), field(t("Orientation", "Ausrichtung"), orientation)),
+      el("small", t("This sketch sends no commands. Set short labels, pin favorites and choose routine icons on the devices above.",
+        "Diese Skizze sendet keine Befehle. Kurznamen, Favoriten und Routinen-Symbole oben bei den Geräten einstellen.")), preview);
+    form.append(panel);
+    const drawOrder = () => {
+      const room = order.filter(key => key !== "players");
+      blocks.replaceChildren(...room.map((key, index) => {
+        const move = button("↑ " + names[key], () => {
+          const before = order.indexOf(room[index - 1]);
+          const current = order.indexOf(key);
+          [order[before], order[current]] = [key, room[index - 1]];
+          drawOrder();
+          refresh();
+          blocks.children[Math.max(1, index - 1)].focus();
+        });
+        move.disabled = !index;
+        move.title = t("Move earlier", "Nach vorne verschieben");
+        return move;
+      }));
+    };
+    drawOrder();
+
+    // Keep references on the device and preset rows so renaming an alias,
+    // reordering a pin or removing a target also updates the draft.
+    function device(row, group) {
+      const key = row.aliasField.value;
+      const label = input(Object.hasOwn(cfg.labels ?? {}, key) ? cfg.labels[key] : "", { required: false, maxLength: 40 });
+      const node = el("fieldset", field(t("Short name on tablet", "Kurzname am Tablet"), label));
+      node.className = "grid";
+      const fields = { node, label };
+      if (group === "scripts") {
+        const routine = cfg.routines?.[key];
+        const icon = select([["book", "📖 " + t("Book", "Buch")], ["bed", "🛏️ " + t("Bed", "Bett")],
+          ["box", "🧸 " + t("Toys", "Spielzeug")]], routine?.art ?? "", t("Default", "Standard"));
+        icon.required = false;
+        const description = input(routine?.description, { required: false });
+        node.append(field(t("Routine icon", "Routinen-Symbol"), icon), field(t("What will happen?", "Was passiert?"), description));
+        Object.assign(fields, { icon, description });
+      }
+      row.append(node);
+      return fields;
+    }
+
+    function preset(row, player) {
+      const { source, key } = row.media;
+      const index = (cfg.pins ?? []).findIndex(p => p.player === player && p.source === source && p.key === key.value);
+      const old = cfg.pins?.[index];
+      const pinned = check(!!old);
+      const rank = select([], "");
+      rank.dataset.rank = old ? String(index) : "24";
+      const picture = select(art, old?.art ?? "fox");
+      const kind = select([["music", t("Music", "Musik")], ["story", t("Story", "Hörspiel")]], old?.kind ?? "music");
+      const details = el("fieldset", field(t("Shelf position", "Position im Regal"), rank),
+        field(t("Cover", "Bild"), picture), field(t("Category", "Kategorie"), kind));
+      details.className = "grid compact";
+      const node = el("fieldset", toggle(pinned, t("Pin to tablet", "Am Tablet anheften")), details);
+      node.className = "tablet-pin";
+      row.append(node);
+      return { node, pinned, rank, picture, kind, details };
+    }
+
+    function refresh(event) {
+      panel.hidden = !enabled.checked;
+      for (const item of panel.querySelectorAll("input,textarea,select")) item.disabled = !enabled.checked;
+      const labels = {}, routines = {}, pins = [], available = [];
+      const rooms = box("stack"), music = box("kids-group");
+      const icons = { lights: "💡", covers: "🪟", players: "🔊", scripts: "✨" };
+      for (const group of order) {
+        const tiles = box("kids-tiles");
+        for (const row of groups[group].children) {
+          const key = row.aliasField.value;
+          const fields = row.kidsFields ??= device(row, group);
+          fields.node.disabled = fields.node.hidden = !enabled.checked;
+          const name = fields.label.value.trim();
+          if (name) labels[key] = name;
+          const description = fields.description?.value.trim();
+          if (fields.icon?.value || description) routines[key] = { art: fields.icon.value || "book", description };
+          const icon = fields.icon?.value ? fields.icon.selectedOptions[0].text.split(" ")[0] : icons[group];
+          tiles.append(el("span", icon + " " + (name || key.replace(/[_-]/g, " "))));
+          for (const choice of row.querySelectorAll(".preset")) {
+            const { source, key: alias, title } = choice.media;
+            const f = choice.kidsFields ??= preset(choice, key);
+            f.node.disabled = f.node.hidden = !enabled.checked;
+            f.details.disabled = f.details.hidden = !f.pinned.checked;
+            if (choice.closest("fieldset:disabled")) continue;
+            const symbol = art[available.length % art.length][1].split(" ")[0];
+            available.push({ label: symbol + " " + title.value });
+            if (!f.pinned.checked) continue;
+            const pin = { player: key, key: alias.value, source, art: f.picture.value, kind: f.kind.value };
+            pins.push({ rank: f.rank, pin, label: f.picture.selectedOptions[0].text.split(" ")[0] + " " + title.value });
+          }
+        }
+        if (group === "players") {
+          pins.sort((a, b) => +a.rank.dataset.rank - +b.rank.dataset.rank);
+          const changed = pins.findIndex(item => item.rank === event?.target);
+          if (changed >= 0) {
+            const [moved] = pins.splice(changed, 1);
+            pins.splice(+moved.rank.value, 0, moved);
+          }
+          pins.forEach(({ rank }, i) => {
+            if (rank.length !== pins.length) {
+              rank.replaceChildren(...pins.map((_, j) => new Option(String(j + 1), String(j))));
+            }
+            rank.dataset.rank = rank.value = String(i);
+          });
+          const visible = pins.length ? pins : available;
+          if (visible.length) tiles.replaceChildren(...visible.slice(0, 4).map(pin => el("span", pin.label)));
+          if (tiles.childElementCount) music.append(el("strong", names[group]), tiles);
+          continue;
+        }
+        if (group === "scripts" && tidy.checked) {
+          tiles.insertBefore(el("span", "🧸 " + t("Tidy up", "Aufräumen")), tiles.children[1] ?? null);
+        }
+        if (tiles.childElementCount) rooms.append(box("kids-group", el("strong", names[group]), tiles));
+      }
+      preview.dataset.theme = theme.value;
+      preview.dataset.orientation = orientation.value;
+      const cards = musicFirst.checked ? [music, rooms] : [rooms, music];
+      preview.replaceChildren(el("h3", avatar.selectedOptions[0].text.split(" ")[0] + " " + title.value),
+        ...cards.filter(node => node.childElementCount));
+      if (music.childElementCount) preview.append(box("kids-player", "▶     ━━━━ ● ─────     🔊" + (sleep.checked ? "    💤" : "")));
+      if (note.value) preview.append(el("div", note.value));
+      return { theme: theme.value, avatar: avatar.value, sleep_timer: sleep.checked, tidy_timer: tidy.checked,
+        bedtime: bedtime.value, family_note: note.value.trim(), checklist: tasks.value.split("\n").map(v => v.trim()).filter(Boolean),
+        weather: info.weather.value, temperature: info.temperature.value, calendar: info.calendar.value,
+        labels, routines, order, pins: pins.map(item => item.pin) };
+    }
+    form.addEventListener("input", refresh);
+    form.addEventListener("change", refresh);
+    form.addEventListener("click", event => { if (event.target.closest("button")) refresh(); });
+    refresh();
+    return () => {
+      if (!enabled.checked) return;
+      const data = refresh();
+      if (data.checklist.length > 8 || data.checklist.some(v => v.length > 40)) {
+        throw Error(t("Use at most 8 tasks of 40 characters each.", "Bis zu 8 Aufgaben mit je 40 Zeichen eintragen."));
+      }
+      if (data.pins.length > 24) throw Error(t("Choose up to 24 pins.", "Bis zu 24 Favoriten anheften."));
+      return data;
+    };
+  }
+
   target(group, provider, alias = "", config = {}, spotify = null, library = null) {
     const t = this.t;
     const entityId = group === "scripts" ? (alias ? config : "") : config.entity_id || "";
@@ -316,6 +513,7 @@ class RestrictedDashboardEditor extends HTMLElement {
     const row = el("article", box("grid compact",
       el("label", label, entity), el("label", t("Display alias", "Anzeigekürzel"), name),
       button(t("Remove", "Entfernen"), () => row.remove(), "danger")));
+    row.aliasField = name;
     if (group === "scripts") {
       row.read = () => [name.value, entity.value];
       return row;
@@ -394,6 +592,8 @@ class RestrictedDashboardEditor extends HTMLElement {
       if (!spotify) media.pattern = sonos ? "FV:[0-9]{1,10}/[0-9]{1,10}" : "[1-9][0-9]{0,17}";
       const caption = spotify ? t("Spotify URI or link", "Spotify-URI oder Link") : sonos ? "Sonos ID" : t("Library ID", "Bibliotheks-ID");
       row.append(el("label", caption, media), button(t("Remove preset", "Favorit entfernen"), () => row.remove(), "danger"));
+      row.classList.add("preset");
+      row.media = { key: name, title, source: spotify ? "spotify_presets" : "favorites" };
       row.read = () => [name.value, { title: title.value.trim(), ...(spotify
         ? { uri: media.value.trim() } : { media_content_id: media.value.trim(), media_content_type: kind?.value || "favorite_item_id" }) }];
       rows.append(row);

@@ -109,12 +109,14 @@ class CredentialStore:
         if credential is None or not _SESSION_FORMAT.fullmatch(credential):
             return None
         digest = sha256(credential.encode()).digest()
+        return digest if self.session_valid(dashboard, origin, digest) else None
+
+    def session_valid(self, dashboard: str, origin: str, digest: bytes) -> bool:
+        """Recheck a deferred operation without retaining the browser cookie."""
         sessions = self._sessions.get(dashboard)
         if sessions is None or (session := sessions.get(digest)) is None:
-            return None
-        if session.deadline <= self._clock() or session.origin != origin:
-            return None
-        return digest
+            return False
+        return session.deadline > self._clock() and session.origin == origin
 
     def revoke_session(self, dashboard: str, digest: bytes) -> None:
         """Invalidate the current session."""

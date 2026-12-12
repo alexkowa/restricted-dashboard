@@ -12,6 +12,7 @@ from homeassistant.core import valid_entity_id
 from .const import DOMAIN
 
 if TYPE_CHECKING:
+    from .kids import Kids
     from .spotify import Spotify
 
 type Network = IPv4Network | IPv6Network
@@ -115,6 +116,7 @@ class Dashboard:
     scripts: dict[str, Script]
     spotify: Spotify | None = None
     music_library: MusicLibraryConfig | None = None
+    kids: Kids | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,6 +298,7 @@ _DASHBOARD_SCHEMA = validation.Schema(
         validation.Optional("lights", default=dict): {_validate_alias: _LIGHT_SCHEMA},
         validation.Optional("covers", default=dict): {_validate_alias: _COVER_SCHEMA},
         validation.Optional("players", default=dict): {_validate_alias: _PLAYER_SCHEMA},
+        validation.Optional("kids"): dict,
         validation.Optional("spotify"): dict,
         validation.Optional("music_library"): {
             validation.Required("player"): _validate_alias,
@@ -347,6 +350,7 @@ def _player(values: dict) -> Player:
 
 
 def _dashboard(values: dict) -> Dashboard:
+    from .kids import parse_kids
     from .spotify import parse_spotify
 
     lights = values["lights"]
@@ -387,6 +391,9 @@ def _dashboard(values: dict) -> Dashboard:
         {alias: Script(script) for alias, script in scripts.items()},
         spotify,
         library,
+        parse_kids(values["kids"], aliases, scripts, players, spotify)
+        if "kids" in values
+        else None,
     )
 
 

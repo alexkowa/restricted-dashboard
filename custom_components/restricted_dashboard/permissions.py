@@ -1,5 +1,6 @@
 """Calculate capabilities and expose an explicit state projection."""
 
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.cover.const import (
@@ -18,6 +19,7 @@ from homeassistant.components.media_player.const import (
     ATTR_MEDIA_ARTIST,
     ATTR_MEDIA_TITLE,
     ATTR_MEDIA_VOLUME_LEVEL,
+    DATA_COMPONENT,
     MediaPlayerEntityFeature,
     MediaPlayerState,
 )
@@ -32,6 +34,7 @@ from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 
 from .config import Cover, Dashboard, Light, Player, Target
+from .kids import kids_snapshot
 from .music_assistant import (
     music_assistant_solo,
     music_assistant_target,
@@ -231,12 +234,42 @@ def _target_state(hass: HomeAssistant, target: Target) -> dict[str, Any]:
         result.update(_player_state(target, state, solo))
         if target.sonos_card:
             result["sonos_card"] = True
+            if solo and state:
+                attrs = state.attributes
+                result["album"] = _text(attrs.get("media_album_name"))
+                duration = attrs.get("media_duration")
+                position = attrs.get("media_position")
+                if bounded_number(duration, 86400) and bounded_number(
+                    position, duration
+                ):
+                    result["duration"] = duration
+                    result["position"] = position
+                    updated = attrs.get("media_position_updated_at")
+                    if isinstance(updated, datetime):
+                        result["updated"] = updated.isoformat()
+                    elif isinstance(updated, str):
+                        result["updated"] = updated[:40]
+                if (
+                    entity := sonos_artwork_player(hass, target)
+                ) and entity.media_image_hash:
+                    result["artwork"] = entity.media_image_hash
         if (
             target.provider == "music_assistant"
             and "volume_set" not in result["actions"]
         ):
             result["volume"] = None
     return result
+
+
+def sonos_artwork_player(hass: HomeAssistant, player: Player):
+    """Only expose the current image of an approved standalone Sonos card."""
+    if player.provider != "sonos" or not player.sonos_card:
+        return None
+    state = available_state(hass, player)
+    component = hass.data.get(DATA_COMPONENT)
+    if not component or not state or not reported_solo(state):
+        return None
+    return component.get_entity(player.entity_id)
 
 
 def state_snapshot(hass: HomeAssistant, dashboard: Dashboard) -> dict[str, Any]:
@@ -266,6 +299,8 @@ def state_snapshot(hass: HomeAssistant, dashboard: Dashboard) -> dict[str, Any]:
             for alias, script in dashboard.scripts.items()
         },
     }
+    if dashboard.kids is not None:
+        result["kids"] = kids_snapshot(hass, dashboard.kids)
     if library := dashboard.music_library:
         player = dashboard.players[library.player]
         resolved = music_assistant_target(hass, player.entity_id)

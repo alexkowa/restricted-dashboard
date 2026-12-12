@@ -1,4 +1,6 @@
 {
+  "chooseMusic": "Musik auswählen",
+  "noSonosFavorites": "Keine Sonos-Favoriten freigegeben. Im Dashboard-Editor einen Favoriten für diesen Lautsprecher hinzufügen.",
   "pageTitle": "Zimmersteuerung",
   "loading": "Verbindung wird hergestellt…",
   "logout": "Abmelden",

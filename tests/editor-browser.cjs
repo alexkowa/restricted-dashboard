@@ -9,6 +9,8 @@
       covers: [{id:"cover.east", name:"East"}], sonos: [{id:"media_player.sonos", name:"Kitchen"}],
       music_assistant: [{id:"media_player.room", name:"Guest room"}],
       scripts: [{id:"script.bedtime", name:"Bedtime"}],
+      temperature: [{id:"sensor.room", name:"Room"}], weather: [{id:"weather.home", name:"Home"}],
+      calendar: [{id:"calendar.family", name:"Family"}],
     },
   };
   const errors = [];
@@ -102,6 +104,7 @@
   await button("Save dashboard").click();
   await button("Pair device").waitFor();
   const saved = writes[0].dashboard;
+  check(!("kids" in saved), "Standard layout unexpectedly changed");
   check(saved.players.sonos.sonos_card === true, "Sonos Card opt-in was not saved");
   check(saved.players.sonos.max_volume === 0.27 && saved.players.room.provider === "music_assistant", "Incorrect player setup");
   check(saved.players.room.favorites.library.media_content_id === "123" && saved.players.room.actions.includes("play_favorite"), "Favorite not authorized");
@@ -123,10 +126,42 @@
   check(await dropdown("Music source").inputValue() === "spotify", "Music search mode failed to reload");
   check(await dropdown("Account for search and favorites").inputValue() === "child", "Music library account failed to reload");
   await field("Dashboard title").fill("Quiet room");
+  await field("Kids · Tablet").check();
+  await dropdown("Theme").selectOption("wald");
+  await dropdown("Avatar").selectOption("fox");
+  await field("Bedtime dimming").fill("20:00");
+  await field("Sleep timer for players with Pause").check();
+  await field("Tidy-up timer").check();
+  await field("Family note").fill("<b>Don't forget your books!</b>");
+  await page.locator("textarea").fill("Read\nSleep");
+  await dropdown("Weather").selectOption("weather.home");
+  await dropdown("Family calendar").selectOption("calendar.family");
+  await dropdown("Room temperature").selectOption("sensor.room");
+  await field("Short name on tablet").first().fill("My light");
+  await dropdown("Routine icon").selectOption("bed");
+  await field("What will happen?").fill("Dim the lights");
+  await field("Pin to tablet").first().check();
+  await field("Pin to tablet").nth(1).check();
+  await dropdown("Cover").first().selectOption("whale");
+  await dropdown("Category").first().selectOption("story");
+  await dropdown("Shelf position").nth(1).selectOption({label:"1"});
+  await field("Show music before room controls").uncheck();
+  await button("↑ Shades").click();
+  await dropdown("Orientation").selectOption("tall");
+  check((await page.locator(".kids-preview").textContent()).includes("My light"), "Live preview missing label");
+  check(await page.locator(".kids-preview b").count() === 0, "Injected note HTML");
+  check(await page.locator("main").evaluate(node => node.scrollWidth <= node.clientWidth), "Tablet options overflow on phone");
+  check(writes.length === 1, "Preview caused a write");
   await button("Save dashboard").click();
   await button("Edit").waitFor();
   check(writes[1].operation === "update" && writes[1].dashboard.spotify.username === "child", "Existing settings lost");
+  const kids = writes[1].dashboard.kids;
+  check(kids.pins[0].source === "spotify_presets" && kids.pins[1].key === "library" && kids.pins[1].kind === "story", "Pinned titles or order lost");
+  check(kids.order[0] === "covers" && kids.order.at(-1) === "players" && kids.routines.bedtime.art === "bed" && kids.labels.reading === "My light", "Layout options lost");
+  check(kids.bedtime === "20:00" && kids.tidy_timer && kids.sleep_timer && kids.checklist[1] === "Sleep", "Timers or checklist lost");
   await button("Edit").click();
+  check(await dropdown("Avatar").inputValue() === "fox" && await dropdown("Theme").inputValue() === "wald", "Tablet settings failed to reload");
+  check(await dropdown("Cover").first().inputValue() === "whale", "Cover missing after reload");
   await button("Delete").click();
   await page.getByText("Dashboard deleted.").waitFor();
   await page.goto(origin + "/restricted-dashboard-admin#de");
@@ -136,5 +171,5 @@
   await button("Dashboard speichern").click();
   await page.getByText("Mindestens ein Bedienelement hinzufügen.").waitFor();
   check(writes.length === 3 && errors.length === 0, "Invalid requests or script errors " + errors);
-  return "Passed admin create, edit, delete, pairing, revocation, MA account discovery, music search configuration, presets, two lights, shade, script, German and mobile.";
+  return "Passed admin create, edit, delete, pairing, revocation, MA account discovery, music search configuration, presets, two lights, shade, script, tablet options, shelf reordering, read-only preview, German and mobile.";
 })
