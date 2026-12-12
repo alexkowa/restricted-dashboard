@@ -13,6 +13,11 @@ const sliderTypes = {
   covers: { field: "position", action: "set_cover_position" },
   players: { field: "volume", action: "volume_set" },
 };
+const coverActionIcons = new Map([
+  ["open_cover", "↑"],
+  ["stop_cover", "■"],
+  ["close_cover", "↓"],
+]);
 const mediaChoices = [
   { field: "favorites", action: "play_favorite", label: "favorites" },
   { field: "spotify_presets", action: "play_spotify", label: "spotify" },
@@ -806,6 +811,12 @@ function card(group, alias, config, libraryConfig) {
       }
       return sendAction(alias, action, mute ? 0 : undefined);
     });
+    const icon = group === "covers" && coverActionIcons.get(action);
+    if (icon) {
+      const symbol = textElement("span", icon);
+      symbol.setAttribute("aria-hidden", "true");
+      button.element.prepend(symbol, "\u00a0");
+    }
     buttons.set(action, button);
     controls.append(button.element);
   }
