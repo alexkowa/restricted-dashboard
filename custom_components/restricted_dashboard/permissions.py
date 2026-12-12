@@ -32,7 +32,11 @@ from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 
 from .config import Cover, Dashboard, Light, Player, Target
-from .music_assistant import music_assistant_solo, music_assistant_target
+from .music_assistant import (
+    music_assistant_solo,
+    music_assistant_target,
+    music_library_controls_supported,
+)
 
 SHADE_CLASSES = frozenset(
     {
@@ -263,9 +267,16 @@ def state_snapshot(hass: HomeAssistant, dashboard: Dashboard) -> dict[str, Any]:
         },
     }
     if library := dashboard.music_library:
+        player = dashboard.players[library.player]
+        resolved = music_assistant_target(hass, player.entity_id)
+        controls_supported = resolved is not None and music_library_controls_supported(
+            resolved[1]
+        )
         result["music_library"] = {
             "player": library.player,
             "available": players[library.player]["available"],
             "spotify": library.spotify,
+            "queue_supported": controls_supported,
+            "playback_supported": controls_supported,
         }
     return result

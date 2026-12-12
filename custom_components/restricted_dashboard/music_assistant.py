@@ -26,6 +26,12 @@ def _client(hass: HomeAssistant, registry: er.RegistryEntry) -> Any | None:
     return mass
 
 
+def music_library_controls_supported(mass: Any) -> bool:
+    """Check support for profile-scoped queue reads and streaming."""
+    info = getattr(mass, "server_info", None)
+    return info is not None and info.schema_version >= 101
+
+
 def _solo(player: Any, player_id: str, *, volume: bool) -> bool:
     """Accept only a standalone speaker with no external queue or group."""
 

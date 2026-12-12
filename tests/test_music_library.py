@@ -1,14 +1,15 @@
 """Verify Music Assistant discovery and direct playback without live devices."""
 
 import json
+import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from homeassistant.components.media_player.const import MediaPlayerEntityFeature
 from homeassistant.core import HomeAssistant
 
-from custom_components.restricted_dashboard import music_library
+from custom_components.restricted_dashboard import music_library, permissions
 from custom_components.restricted_dashboard.actions import ActionError
 from custom_components.restricted_dashboard.config import parse_config
 from custom_components.restricted_dashboard.music_library import (
@@ -186,6 +187,103 @@ async def _call(
     return await site.lookup.async_request(
         site.hass, dashboard, payload, session=session, authorize=authorize
     )
+
+
+@pytest.fixture
+def legacy_server(site, monkeypatch):
+    site.client.server_info = SimpleNamespace(
+        schema_version=65, server_version="2.10.16"
+    )
+    wire = {"tracks": [{"item_id": "42"}], "albums": [], "playlists": []}
+    decoder = Mock(return_value=site.client.music.search.return_value)
+    monkeypatch.setitem(
+        sys.modules,
+        "music_assistant_models.media_items",
+        SimpleNamespace(SearchResults=SimpleNamespace(from_dict=decoder)),
+    )
+
+    def command(name, **kwargs):
+        if name == "music/search":
+            return wire
+        assert name == "players/get"
+        return site.topology
+
+    site.client.send_command.side_effect = command
+    return wire, decoder
+
+
+@pytest.mark.parametrize("spotify", [True, False])
+async def test_ma_21016_uses_scoped_search_and_favorites(site, legacy_server, spotify):
+    wire, decoder = legacy_server
+    room = _dashboard(spotify=spotify)
+    assert await async_music_accounts(site.hass, _ENTITY, spotify=spotify) == {
+        "room_profile": "Approved source"
+    }
+
+    [item] = (await _call(site, room, _SEARCH))["items"]
+    assert item["id"].startswith("b-")
+    assert item == {
+        "id": item["id"],
+        "title": "Test title",
+        "artist": "Test artist",
+        "type": "track",
+    }
+    site.client.send_command.assert_awaited_once_with(
+        "music/search",
+        search_query="AC DC",
+        media_types=["track", "album", "playlist"],
+        limit=12,
+        user=_PROFILE_ID,
+        providers=[_SPOTIFY] if spotify else ["library", _SPOTIFY],
+    )
+    decoder.assert_called_once_with(wire)
+    site.client.music.search.assert_not_awaited()
+
+    assert len((await _call(site, room, _SPOTIFY_PLAYLISTS))["items"]) == 1
+    site.client.music.get_library_playlists.assert_awaited_once_with(
+        favorite=None if spotify else True,
+        limit=24,
+        offset=0,
+        provider=[_SPOTIFY],
+        user=_PROFILE_ID,
+    )
+    for operation in ("play", "enqueue"):
+        with pytest.raises(ActionError, match="invalid_request"):
+            await _call(site, room, {"operation": operation, "item": item["id"]})
+    site.client.music.verify_item_uri.assert_not_awaited()
+    site.client.player_queues.play_media.assert_not_awaited()
+
+
+async def test_ma_21016_blocks_existing_playback_tickets(site):
+    room = _dashboard()
+    [item] = (await _call(site, room, _SEARCH))["items"]
+    site.client.server_info = SimpleNamespace(
+        schema_version=65, server_version="2.10.16"
+    )
+    for operation in ("play", "enqueue"):
+        with pytest.raises(ActionError, match="music_unavailable") as error:
+            await _call(site, room, {"operation": operation, "item": item["id"]})
+        assert error.value.status == 503
+    site.client.send_command.assert_not_awaited()
+    site.client.music.verify_item_uri.assert_not_awaited()
+    site.client.player_queues.play_media.assert_not_awaited()
+
+
+async def test_ma_21016_search_failure_has_no_unscoped_fallback(site, legacy_server):
+    _, decoder = legacy_server
+    site.client.send_command.side_effect = RuntimeError("Search rejected")
+    with pytest.raises(ActionError, match="music_unavailable"):
+        await _call(site, _dashboard(), _SEARCH)
+    site.client.send_command.assert_awaited_once_with(
+        "music/search",
+        search_query="AC DC",
+        media_types=["track", "album", "playlist"],
+        limit=12,
+        user=_PROFILE_ID,
+        providers=[_SPOTIFY],
+    )
+    decoder.assert_not_called()
+    site.client.music.search.assert_not_awaited()
 
 
 async def test_search_projects_only_the_approved_source_and_plays_exact_item(site):
@@ -379,6 +477,65 @@ async def test_feature_rejects_old_server_and_dashboards_without_opt_in(site):
     with pytest.raises(ActionError, match="music_unavailable"):
         await _call(site, _dashboard(), _SEARCH)
     site.client.auth.list_users.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("schema", "version"),
+    [(65, "2.10.15"), (65, None), (64, "2.10.16"), (66, "2.10.16")],
+)
+async def test_ma_21016_exception_requires_exact_version_and_schema(
+    site, schema, version
+):
+    site.client.server_info = SimpleNamespace(
+        schema_version=schema, server_version=version
+    )
+    assert await async_music_accounts(site.hass, _ENTITY, spotify=True) == {}
+    with pytest.raises(ActionError, match="music_unavailable"):
+        await _call(site, _dashboard(), _SEARCH)
+    site.client.auth.list_users.assert_not_awaited()
+    site.client.send_command.assert_not_awaited()
+    site.client.music.search.assert_not_awaited()
+
+
+async def test_ma_21016_still_requires_the_configured_profile(site, legacy_server):
+    site.profile.username = "other_profile"
+    assert await async_music_accounts(site.hass, _ENTITY, spotify=True) == {
+        "other_profile": "Approved source"
+    }
+    with pytest.raises(ActionError, match="music_unavailable"):
+        await _call(site, _dashboard(), _SEARCH)
+    site.profile.player_filter = ["another-room"]
+    assert await async_music_accounts(site.hass, _ENTITY, spotify=True) == {}
+    site.client.send_command.assert_not_awaited()
+    site.client.music.search.assert_not_awaited()
+
+
+async def test_ma_21016_library_snapshot_disables_queue_and_playback(
+    site, legacy_server, monkeypatch
+):
+    room = _dashboard()
+    resolved = music_library.music_assistant_target(site.hass, _ENTITY)
+    monkeypatch.setattr(permissions, "music_assistant_target", lambda *_: resolved)
+    monkeypatch.setattr(permissions, "music_assistant_solo", lambda *_: True)
+
+    assert permissions.state_snapshot(site.hass, room)["music_library"] == {
+        "player": "speaker",
+        "available": True,
+        "spotify": True,
+        "queue_supported": False,
+        "playback_supported": False,
+    }
+    queues = site.client.player_queues
+    with pytest.raises(ActionError, match="music_unavailable"):
+        await _call(site, room, _QUEUE)
+    queues.get_active_queue.assert_not_awaited()
+    queues.get_queue_items.assert_not_awaited()
+    site.client.send_command.assert_not_awaited()
+
+    site.client.server_info.schema_version = 101
+    current = permissions.state_snapshot(site.hass, room)["music_library"]
+    assert current["queue_supported"] is True
+    assert current["playback_supported"] is True
 
 
 async def test_queue_is_observed_as_scoped_user_and_closed_to_playback(site):

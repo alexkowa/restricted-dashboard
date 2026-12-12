@@ -405,7 +405,7 @@ function musicBrowser(config) {
   queue.type = "button";
   queue.setAttribute("aria-controls", "music-queue-tools");
   const modes = textElement("div", "", "music-modes");
-  modes.append(search, favorites, queue);
+  modes.append(search, favorites);
 
   const searchForm = textElement("form", "", "music-form");
   searchForm.id = "music-search-form";
@@ -459,6 +459,7 @@ function musicBrowser(config) {
   let requestVersion = 0;
   let previousProof;
   let available = false;
+  let playbackSupported = config.playback_supported !== false;
   let submitting = false;
   let pending;
   let selected;
@@ -483,8 +484,11 @@ function musicBrowser(config) {
     for (const control of [search, favorites, queue, query, submit, type, reload, refreshQueue]) {
       control.disabled = !available || submitting;
     }
+    for (const actions of results.querySelectorAll(".music-result-actions")) {
+      actions.hidden = !playbackSupported;
+    }
     for (const button of results.querySelectorAll("button")) {
-      button.disabled = !available || submitting || pending !== undefined;
+      button.disabled = !playbackSupported || !available || submitting || pending !== undefined;
     }
   }
 
@@ -523,7 +527,7 @@ function musicBrowser(config) {
           row.setAttribute("aria-current", "true");
           details.prepend(textElement("p", message("musicCurrent"), "music-current"));
         }
-      } else {
+      } else if (playbackSupported) {
         const actions = textElement("div", "", "music-result-actions");
         const play = textElement("button", message("play"), "music-result-play");
         play.type = "button";
@@ -560,7 +564,7 @@ function musicBrowser(config) {
   }
 
   async function loadItems(body, append = false) {
-    if (!canUseLibrary() || submitting) {
+    if (!canUseLibrary() || submitting || (body.operation === "queue" && !queue.isConnected)) {
       return;
     }
     const key = JSON.stringify(body);
@@ -601,7 +605,7 @@ function musicBrowser(config) {
   }
 
   async function submitItem(operation, item) {
-    if (!canUseLibrary() || submitting || pending !== undefined) {
+    if (!playbackSupported || !canUseLibrary() || submitting || pending !== undefined) {
       return;
     }
     const generation = sessionGeneration;
@@ -682,12 +686,31 @@ function musicBrowser(config) {
   return {
     element,
     update(next) {
+      const nextPlaybackSupported = next?.playback_supported !== false;
+      const playbackRestored = !playbackSupported && nextPlaybackSupported;
+      playbackSupported = nextPlaybackSupported;
+      const queueSupported = next?.queue_supported !== false;
+      const lostQueue = !queueSupported && mode === "queue";
+      if (queueSupported && queue.parentNode !== modes) {
+        modes.append(queue);
+      } else if (!queueSupported) {
+        queue.remove();
+      }
+      if (lostQueue) {
+        mode = "search";
+      }
       const nextAvailable = next?.available === true && !signingOut;
-      if (previousProof !== session?.csrf_token || (available && !nextAvailable)) {
+      if (lostQueue || previousProof !== session?.csrf_token || (available && !nextAvailable)) {
         clearResults();
       }
       available = nextAvailable;
       previousProof = session?.csrf_token;
+      if (playbackRestored && mode !== "queue" && selected !== undefined) {
+        // Refresh from the first page with playback tickets and discard older requests.
+        const { offset, ...selection } = selected;
+        clearResults();
+        void loadItems(selection);
+      }
       updateControls();
     },
   };

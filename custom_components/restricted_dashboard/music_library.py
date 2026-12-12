@@ -23,10 +23,14 @@ from homeassistant.helpers.entity_registry import RegistryEntry
 
 from .actions import ActionError
 from .config import Dashboard, Player
-from .music_assistant import _solo, music_assistant_solo, music_assistant_target
+from .music_assistant import (
+    _solo,
+    music_assistant_solo,
+    music_assistant_target,
+    music_library_controls_supported,
+)
 
-# Explicit provider-scoped search requires version 101 of the MA server API.
-_MIN_SCHEMA = 101
+_SCOPED_SEARCH_SCHEMA = 101
 _TIMEOUT = 8
 _TYPES = ("track", "album", "playlist")
 _SEARCH_PER_TYPE = 12
@@ -129,11 +133,21 @@ async def _async_profiles(
     if resolved is None:
         return None
     registry, mass = resolved
-    if mass.server_info is None or mass.server_info.schema_version < _MIN_SCHEMA:
+    info = mass.server_info
+    if info is None:
+        return None
+    if info.schema_version < _SCOPED_SEARCH_SCHEMA and not (
+        info.schema_version == 65 and info.server_version == "2.10.16"
+    ):
         return None
     users = await mass.auth.list_users()
     current = music_assistant_target(hass, entity_id)
-    if current is None or current[0] is not registry or current[1] is not mass:
+    if (
+        current is None
+        or current[0] is not registry
+        or current[1] is not mass
+        or mass.server_info is not info
+    ):
         return None
     return (
         registry,
@@ -283,15 +297,30 @@ async def _async_list(
     music = target.client.music
     profile = target.profile
     if operation == "search":
-        results = await music.search(
-            search_query=value,
-            media_types=list(_TYPES),
-            limit=_SEARCH_PER_TYPE,
-            user=profile.user_id,
-            providers=list(profile.sources)
-            if spotify
-            else ["library", *profile.sources],
-        )
+        providers = list(profile.sources) if spotify else ["library", *profile.sources]
+        if target.client.server_info.schema_version < _SCOPED_SEARCH_SCHEMA:
+            from music_assistant_models.media_items import SearchResults
+
+            # MA 2.10.16 backports the providers argument to schema 65.
+            # Core's client still requires schema 101 when that argument is set.
+            results = SearchResults.from_dict(
+                await target.client.send_command(
+                    "music/search",
+                    search_query=value,
+                    media_types=list(_TYPES),
+                    limit=_SEARCH_PER_TYPE,
+                    user=profile.user_id,
+                    providers=providers,
+                )
+            )
+        else:
+            results = await music.search(
+                search_query=value,
+                media_types=list(_TYPES),
+                limit=_SEARCH_PER_TYPE,
+                user=profile.user_id,
+                providers=providers,
+            )
         return (
             (kind, item)
             for kind in _TYPES
@@ -387,6 +416,7 @@ class MusicLibrary:
     ) -> list[dict[str, str]]:
         items = []
         seen = set()
+        playback_supported = music_library_controls_supported(target.client)
         for kind, item in candidates:
             uri = _media_uri(item, kind, target.profile.sources, spotify=spotify)
             if (
@@ -396,9 +426,12 @@ class MusicLibrary:
             ):
                 continue
             seen.add(uri)
-            items.append(
-                {"id": self._issue(dashboard, session, target, uri), **metadata}
+            item_id = (
+                self._issue(dashboard, session, target, uri)
+                if playback_supported
+                else "b-" + self._token(dashboard, session, target, uri)
             )
+            items.append({"id": item_id, **metadata})
         return items
 
     async def _async_queue(
@@ -414,6 +447,8 @@ class MusicLibrary:
     ) -> dict[str, Any]:
         settings = dashboard.music_library
         assert settings is not None
+        if not music_library_controls_supported(target.client):
+            raise ActionError(503, "music_unavailable")
         queue_id = target.registry.unique_id
         queues = target.client.player_queues
         queue = await queues.get_active_queue(queue_id, user=target.profile.user_id)
@@ -497,6 +532,8 @@ class MusicLibrary:
                     hass, player, settings.username, spotify=settings.spotify
                 )
                 if ticket is not None:
+                    if not music_library_controls_supported(target.client):
+                        raise ActionError(503, "music_unavailable")
                     if not ticket.target.matches(target):
                         raise ActionError(409, "music_item_expired")
                     if not authorize():

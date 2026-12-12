@@ -1105,6 +1105,8 @@ async def test_music_library_requires_session_and_csrf(dashboard_server, monkeyp
         "player": "speaker",
         "available": False,
         "spotify": True,
+        "queue_supported": False,
+        "playback_supported": False,
     }
     assert "private_test_profile" not in str(state)
     assert "music_library" not in await (await server.get("guest")).json()

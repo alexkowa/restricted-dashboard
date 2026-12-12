@@ -494,8 +494,8 @@ class RestrictedDashboardEditor extends HTMLElement {
       suggested: row.spotifyUsername,
     });
     const panel = el("fieldset",
-      el("p", t("Guests can browse this profile’s favorites and play search results. In Music Assistant, restrict the profile to this speaker and the chosen music sources.",
-        "Gäste können die Favoriten des Profils sehen und Suchergebnisse abspielen. Beschränke das Profil in Music Assistant auf diesen Lautsprecher und die gewünschten Musikquellen.")),
+      el("p", t("Guests can search and browse this profile’s favorites. Playback from these results requires a compatible Music Assistant version. Restrict the profile to this speaker and the chosen sources.",
+        "Gäste können suchen und die Favoriten des Profils sehen. Die Wiedergabe dieser Ergebnisse erfordert eine kompatible Music-Assistant-Version. Beschränke das Profil auf diesen Lautsprecher und die gewünschten Quellen.")),
       el("label", t("Music source", "Musikquelle"), source), accounts.node);
     panel.className = "stack";
     const show = () => { panel.disabled = panel.hidden = !enabled.checked; };

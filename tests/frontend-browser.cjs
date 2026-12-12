@@ -15,6 +15,8 @@
   let position = 45;
   let coverState = "open";
   let musicSolo = true;
+  let queueSupported;
+  let playbackSupported;
   const actions = [];
   const libraryRequests = [];
   const libraryTitle = "<i>Beispieltitel</i>";
@@ -51,7 +53,10 @@
       language: "de",
       access_mode: "paired",
       csrf_token: "paired-test-token",
-      music_library: { player: "desk", available: musicSolo, spotify: true },
+      music_library: {
+        player: "desk", available: musicSolo, spotify: true,
+        queue_supported: queueSupported, playback_supported: playbackSupported,
+      },
       lights: {
         main: { available: true, on: lightOn, brightness, configured_actions: lightActions, actions: lightActions },
       },
@@ -131,7 +136,10 @@
           return json(200, { items: [] });
         }
         return json(200, {
-          items: [{ id: "opaque-track", title: libraryTitle, artist: "Beispielband", type: "track" }],
+          items: [{
+            id: playbackSupported === false ? "display-track" : "opaque-track",
+            title: libraryTitle, artist: "Beispielband", type: "track",
+          }],
         });
       }
       if (body.operation === "favorites") {
@@ -293,7 +301,8 @@
   check(await library.getByText("Beispielplaylist", { exact: true }).count() === 1,
     "Favorite pagination must append new results and deduplicate prior entries.");
   check(!await loadMore.isVisible(), "Load more should disappear at the end of the library.");
-  await library.getByRole("button", { name: "Warteschlange", exact: true }).click();
+  const queueTab = library.getByRole("button", { name: "Warteschlange", exact: true });
+  await queueTab.click();
   const queue = library.getByRole("list", { name: "Warteschlange" });
   await queue.getByText("Läuft gerade", { exact: true }).waitFor();
   const current = queue.getByRole("listitem").filter({ hasText: "Aktueller Titel" });
@@ -319,6 +328,50 @@
     { operation: "queue" },
     { operation: "queue", offset: 20 },
   ], "Music library requests should contain only the query, type or an opaque item token.");
+
+  queueSupported = false;
+  await queueTab.waitFor({ state: "detached" });
+  await search.waitFor();
+  check(!await library.getByText("Aktueller Titel", { exact: true }).count(),
+    "Removing queue support must also clear the old queue results.");
+  await search.fill("Beispielband");
+  await submitSearch.click();
+  await library.getByRole("button", { name: libraryTitle + " zur Warteschlange hinzufügen", exact: true }).click();
+  await library.getByText(libraryTitle + " wurde zur Warteschlange hinzugefügt.", { exact: true }).waitFor();
+  await library.getByRole("button", { name: "Spotify-Favoriten", exact: true }).click();
+  await library.getByLabel("Anzeigen").waitFor();
+  await library.getByRole("button", { name: "Beispielplaylist abspielen", exact: true }).waitFor();
+  queueSupported = true;
+  playbackSupported = false;
+  await queueTab.waitFor();
+  check(await library.getByLabel("Anzeigen").isVisible(),
+    "Restoring queue support must preserve the open favorites tab.");
+  const musicResults = library.getByRole("list", { name: "Musikergebnisse" });
+  check(await musicResults.getByText("Beispielplaylist", { exact: true }).isVisible(),
+    "Turning off playback must keep existing favorites visible.");
+  check(!await musicResults.getByRole("button").count(),
+    "Browse-only favorites must not offer playback.");
+  const browseOnlyStart = libraryRequests.length;
+  await musicResults.locator("button").evaluateAll(buttons => {
+    for (const button of buttons) button.dispatchEvent(new MouseEvent("click"));
+  });
+  await library.getByRole("button", { name: "Suchen", exact: true }).first().click();
+  await search.fill("Beispielband");
+  await submitSearch.click();
+  await musicResults.getByText(libraryTitle, { exact: true }).waitFor();
+  check(!await musicResults.getByRole("button").count(),
+    "Browse-only search results must not offer playback.");
+  equal(libraryRequests.slice(browseOnlyStart), [{ operation: "search", query: "Beispielband" }],
+    "Hidden playback actions must not submit requests.");
+  playbackSupported = true;
+  await musicTrack.waitFor();
+  await musicTrack.click();
+  await library.getByText(libraryTitle + " wurde gestartet.", { exact: true }).waitFor();
+  equal(libraryRequests.slice(browseOnlyStart + 1), [
+    { operation: "search", query: "Beispielband" },
+    { operation: "play", item: "opaque-track" },
+  ], "Restored playback must use a fresh ticket.");
+
   const routineSent = waitForAction("bedtime", "run");
   await page.getByRole("button", { name: "Starten · bedtime" }).click();
   await routineSent;
